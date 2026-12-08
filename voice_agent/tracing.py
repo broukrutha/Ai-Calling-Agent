@@ -57,7 +57,12 @@ def _scrub(text: str) -> str:
 
 
 def record(trace: dict[str, Any]) -> None:
-    """Write one turn. Never raises: tracing must not break a conversation."""
+    """Write one turn locally, and to LangSmith when enabled. Never raises."""
+    if not trace.get("id"):
+        trace["id"] = new_trace_id()
+    from voice_agent import observability
+
+    observability.export_turn(trace)
     if not config.TRACING_ENABLED:
         return
     try:

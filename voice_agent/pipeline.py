@@ -33,15 +33,16 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from voice_agent import config, tracing
+from voice_agent import config, observability, tracing
 from voice_agent.booking import BookingSession, handle_booking_query, is_booking_intent, is_cancel_intent
-from voice_agent.rag_pipeline import RAGPipeline, Retrieval
+from voice_agent.rag_pipeline import RAGPipeline, Retrieval, is_followup
 from voice_agent.sarvam_client import (
     LANGUAGE_NAMES,
     LLMStreamStats,
     LLMUnavailableError,
     ProviderError,
     SarvamClient,
+    build_messages,
 )
 from voice_agent.speech import clean_markdown, to_speech
 
@@ -263,10 +264,18 @@ class LRUCache:
         return len(self._items)
 
 
+def _llm_messages(question: str, retrieval: Retrieval | None, history: list[dict[str, str]], language: str) -> list:
+    """The exact chat messages the model received, for LangSmith (only built when it is on)."""
+    if not observability.enabled():
+        return []
+    return build_messages(question, context=retrieval.context if retrieval else "", history=history, language=language)
+
+
 def _passages_for_trace(retrieval: Retrieval | None) -> dict[str, Any]:
     if retrieval is None:
         return {"passage_count": 0, "top_score": None, "passages": [], "retrieval_query": "", "followup": False}
     return {
+        "passage_texts": [p.text for p in retrieval.passages] if observability.enabled() else [],
         "passage_count": retrieval.chunks,
         "top_score": max((p.dense_score for p in retrieval.passages), default=None),
         "passages": [
@@ -322,6 +331,14 @@ class VoiceAgent:
         normalised = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", text.lower())).strip()
         raw = f"{self.rag.vs.version}|{config.PROMPT_VERSION}|{language}|{normalised}"
         return hashlib.sha256(raw.encode()).hexdigest()
+
+    def _cacheable(self, text: str, history: list[dict[str, str]]) -> bool:
+        """
+        A cached answer was written without conversation context, so only a
+        standalone question may use or fill the cache: the first question of a
+        call, or a later one that does not lean on the previous turn.
+        """
+        return self._cache is not None and (not history or not is_followup(text, history))
 
     def _wants_booking(self, text: str, session: ConversationSession | None) -> bool:
         if session is not None and session.booking.is_active():
@@ -463,7 +480,8 @@ class VoiceAgent:
             reply_language = choose_reply_language(transcript, stt.language)
             history = list(session.history) if session is not None else []
             cache_key = self._cache_key(transcript, reply_language)
-            cached = self._cache.get(cache_key) if self._cache is not None and not history else None
+            cacheable = self._cacheable(transcript, history)
+            cached = self._cache.get(cache_key) if cacheable else None
             stats = LLMStreamStats()
             retrieval: Retrieval | None = None
             failed = False
@@ -520,7 +538,7 @@ class VoiceAgent:
                 cost = estimate_cost_inr(audio_seconds, len(answer), stats.input_tokens, stats.output_tokens)
                 if failed:
                     done["degraded"] = True
-                elif self._cache is not None and answer and not history:
+                elif cacheable and answer:
                     self._cache.set(cache_key, {
                         "answer": answer, "audio": spoken, "sources": sources,
                         "context_chunks": chunks, "citations": citations,
@@ -535,6 +553,7 @@ class VoiceAgent:
                 provider=stats.provider, model=stats.model, fallback=stats.fallback, cached=bool(cached),
                 input_tokens=stats.input_tokens, output_tokens=stats.output_tokens, cost_inr=cost,
                 error="all LLM providers failed" if failed else "",
+                llm_messages=[] if cached else _llm_messages(transcript, retrieval, history, reply_language),
                 **_passages_for_trace(retrieval), **latency.to_dict(),
             )
             done.update(
@@ -595,7 +614,8 @@ class VoiceAgent:
         reply_language = choose_reply_language(text, language)
         history = list(session.history) if session is not None else []
         cache_key = self._cache_key(text, reply_language)
-        cached = self._cache.get(cache_key) if self._cache is not None and not history else None
+        cacheable = self._cacheable(text, history)
+        cached = self._cache.get(cache_key) if cacheable else None
         if cached:
             if session is not None:
                 session.remember(text, cached["answer"])
@@ -621,7 +641,7 @@ class VoiceAgent:
             )
             raise
         answer = clean_markdown(result.answer)
-        if self._cache is not None and answer and not history:
+        if cacheable and answer:
             self._cache.set(cache_key, {
                 "answer": answer, "audio": [], "sources": result.sources,
                 "context_chunks": result.context_chunks, "citations": result.citations,
@@ -636,6 +656,7 @@ class VoiceAgent:
             fallback=result.fallback, input_tokens=result.input_tokens,
             output_tokens=result.output_tokens, cost_inr=cost, retrieval_ms=result.retrieval_latency_ms,
             llm_ms=result.llm_latency_ms, total_ms=total_ms, **_passages_for_trace(result.retrieval),
+            llm_messages=_llm_messages(text, result.retrieval, history, reply_language),
         )
         return {
             "query": text, "answer": answer, "sources": result.sources, "citations": result.citations,

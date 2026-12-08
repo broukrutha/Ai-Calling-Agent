@@ -177,6 +177,18 @@ async def test_repeat_question_is_served_from_cache_with_its_audio(agent, client
     assert len(of_type(events, "audio_chunk")) == 2 and len(client.tts_calls) == 2
 
 
+async def test_standalone_questions_later_in_a_call_use_the_cache_but_follow_ups_never_do(agent, client):
+    await agent.query_text("Do you accept insurance?")                       # another caller asked it first
+    session = ConversationSession()
+    await agent.query_text("What are your office hours?", session=session)
+    calls = len(client.llm_calls)
+    result = await agent.query_text("Do you accept insurance?", session=session)
+    assert result["cached"] is True and len(client.llm_calls) == calls       # standalone: no model call
+    await agent.query_text("And on Saturdays?", session=session)
+    await agent.query_text("And on Saturdays?", session=session)
+    assert len(client.llm_calls) == calls + 2                                # follow-ups always reach the model
+
+
 async def test_cache_is_invalidated_when_the_knowledge_base_changes(agent, client):
     await agent.query_text("What are your office hours?")
     agent.rag.vs.add_documents([Document(page_content="We are now open on Saturdays too.", metadata={"source": "new.txt"})])

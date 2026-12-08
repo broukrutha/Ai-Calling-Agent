@@ -6,6 +6,7 @@ Evaluation command line.
     python -m evaluation run --suite answers --kb live --dataset data/eval/generated.jsonl
     python -m evaluation generate --limit 30              # questions from your own documents
     python -m evaluation export-feedback                  # poorly rated answers → draft cases
+    python -m evaluation langsmith --suite retrieval      # the same suite as a LangSmith experiment
 
 ``run`` exits with status 1 when a regression threshold is missed.
 """
@@ -124,6 +125,55 @@ def _export(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _langsmith(args: argparse.Namespace) -> int:
+    from evaluation import langsmith_eval
+    from evaluation.dataset import DEFAULT_DATASET
+    from evaluation.runner import build_sample_store
+    from voice_agent import config, observability
+    from voice_agent.rag_pipeline import RAGPipeline
+
+    if not config.LANGSMITH_API_KEY:
+        print("Set LANGSMITH_API_KEY in .env to run LangSmith experiments.")
+        return 1
+    if args.kb == "live":
+        from voice_agent.vector_store import VectorStore
+
+        path = Path(args.dataset) if args.dataset else GENERATED_DEFAULT
+        if not path.exists():
+            print("Generate questions from your documents first: python -m evaluation generate")
+            return 1
+        cases, store, name = load_cases(path), VectorStore(), f"{args.name or config.LANGSMITH_DATASET}-live"
+    else:
+        cases = load_cases(args.dataset or DEFAULT_DATASET)
+        store, name = build_sample_store(), args.name or config.LANGSMITH_DATASET
+
+    client = observability.get_client()
+    sync = langsmith_eval.sync_dataset(client, cases, name)
+    print(f"Dataset {name}: {sync['created']} added, {sync['updated']} updated, {sync['deleted']} removed, "
+          f"{sync['unchanged']} unchanged.")
+
+    llm = await _client() if args.suite == "answers" else None
+    if args.suite == "answers" and llm is None:
+        print("The answers suite needs SARVAM_API_KEY and an LLM key.")
+        return 1
+    rag = RAGPipeline(vector_store=store, sarvam_client=llm or object())
+    agent = None
+    if llm is not None:
+        from voice_agent.pipeline import VoiceAgent
+
+        config.ENABLE_ANSWER_CACHE = False               # every example reaches the model
+        agent = VoiceAgent(rag_pipeline=rag, sarvam_client=llm, tracer=None)
+    summary = await langsmith_eval.run_experiment(
+        args.suite, rag=rag, data=name, client=client, agent=agent,
+        judge_client=None if args.no_judge else llm, kb=args.kb, max_concurrency=args.concurrency,
+    )
+    print(f"\nExperiment {summary['experiment']} · {summary['examples']} examples")
+    for key, value in summary["scores"].items():
+        print(f"  {key:20} {value:.3f}")
+    observability.flush()
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m evaluation", description="Evaluate the AI Calling Agent.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -143,6 +193,14 @@ def main() -> int:
     export = commands.add_parser("export-feedback", help="export poorly rated answers as draft cases")
     export.add_argument("--out", default="data/eval/feedback.jsonl")
 
+    smith = commands.add_parser("langsmith", help="run a suite as a LangSmith experiment (needs LANGSMITH_API_KEY)")
+    smith.add_argument("--suite", choices=["retrieval", "answers"], default="retrieval")
+    smith.add_argument("--kb", choices=["sample", "live"], default="sample")
+    smith.add_argument("--dataset", help="JSONL dataset to sync (default: golden set, or generated for --kb live)")
+    smith.add_argument("--name", help="LangSmith dataset name (default: LANGSMITH_DATASET)")
+    smith.add_argument("--concurrency", type=int, default=4)
+    smith.add_argument("--no-judge", action="store_true", help="answers suite: skip the LLM judge")
+
     args = parser.parse_args()
     from voice_agent.logging_config import configure_logging
 
@@ -152,6 +210,8 @@ def main() -> int:
         return asyncio.run(_run(args))
     if args.command == "generate":
         return asyncio.run(_generate(args))
+    if args.command == "langsmith":
+        return asyncio.run(_langsmith(args))
     return _export(args)
 
 

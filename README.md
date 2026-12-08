@@ -33,7 +33,7 @@ A voice agent that answers and places phone calls, answers questions from your o
 
 **Latency.** The model's answer is streamed and cut into speakable pieces as it arrives. Each piece goes to text-to-speech while the model is still writing. The first piece may end at a clause (a comma or semicolon) once it is 40 characters long, so the caller starts hearing the reply before the first sentence is finished (`FIRST_CHUNK_MIN_CHARS`). In the browser's hands-free mode, a 600 ms pause ends your turn; on the phone, the speech-to-text service decides.
 
-Our own code adds about 40 ms per turn (p50, 81 ms p95): knowledge search plus the pipeline, measured with the real embedding model and instant stand-in services over the 63 golden questions. The rest is the speech and model services. To measure them with your keys:
+Our own code adds about 5 ms per turn (p50; 10 ms p95, 13 ms worst): knowledge search plus the pipeline, measured with the real embedding model and instant stand-in services over the 63 golden questions. The rest is the speech and model services. To measure them with your keys:
 
 ```bash
 python scripts/latency_probe.py
@@ -129,6 +129,13 @@ Each document is split along its headings into passages of about 600 characters.
 
 The two scores are fused: meaning first, plus a bonus for passages that contain the question's informative words. Passages far below the best match are dropped so the model is not distracted. A **follow-up** such as *"And is it covered by insurance?"* is also searched together with the previous exchange, but matches that only come from that context are discounted, so the new topic ranks first. An optional cross-encoder re-ranker can be switched on with `ENABLE_RERANKER=true`.
 
+**Speed.** A search takes about 5 ms (p50; 8 ms p95 on the sample documents, 12 ms p95 at 1,000 passages):
+- **Embedding:** the embedding model runs on ONNX Runtime, padding each question only to its own length. The previous setup padded every input to 256 tokens, so a ten-token question cost about 30 ms instead of about 2 ms. The vectors are identical (largest difference 3×10⁻⁸), and PyTorch is no longer loaded.
+- **One embedding per question:** each question is embedded once per turn and the vector is reused for keyword-only matches. Recent questions skip the model entirely (`QUERY_CACHE_SIZE`).
+- **Scores unchanged:** the golden-set retrieval scores are the same to the decimal. Indexes built by earlier versions open unchanged.
+
+**Answer cache.** A standalone question that was answered before is served from memory, with its audio, until the documents change. That covers the first question of a call and any later question that isn't a follow-up. A *semantic* cache (reusing answers for similar questions) was measured and rejected. With this embedding model, true paraphrases score as low as 0.18–0.63, while "root canal on a back tooth" and "on a front tooth" score 0.906, and those have different prices. Any threshold would either never hit or serve wrong answers.
+
 Measured on the golden set (55 answerable questions about the sample documents, scored by whether the passage containing the answer's evidence was retrieved):
 
 | | Before | Now |
@@ -144,7 +151,7 @@ Measured on the golden set (55 answerable questions about the sample documents, 
 
 ## Monitoring and evaluation
 
-**Tracing.** Every turn — phone, voice and text — is recorded: question, the query actually searched, passages and scores, model and whether it was a fallback, per-stage timings, tokens and estimated cost. Emails and phone numbers are masked; set `TRACE_STORE_TEXT=false` to keep timings without any text. Traces older than `TRACE_RETENTION_DAYS` are deleted.
+**Tracing.** Every voice and text turn is recorded: question, the query actually searched, passages and scores, model and whether it was a fallback, per-stage timings, tokens and estimated cost. Emails and phone numbers are masked; set `TRACE_STORE_TEXT=false` to keep timings without any text. Traces older than `TRACE_RETENTION_DAYS` are deleted.
 
 **Evaluation.** Three suites, runnable from the console or the command line:
 
@@ -170,6 +177,34 @@ python -m evaluation run --suite retrieval --kb live
 
 Answers rated 👎 in the console can be turned into draft test cases with `python -m evaluation export-feedback` (or *Export low-rated answers* on the Monitoring page).
 
+### LangSmith
+
+Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to send every turn to [LangSmith](https://smith.langchain.com) as well. Each turn is one trace:
+
+| Run | Type | What you see |
+|---|---|---|
+| `voice_turn` / `text_turn` | chain | The question, answer, language, cost and first-audio time. Turns of one call share `session_id`, so LangSmith shows them as a thread. |
+| `speech_to_text` | tool | Voice turns: how long recognition took and what it heard. |
+| `retrieve` | retriever | The query actually searched (follow-ups include the previous turn) and the passages, rendered as documents. |
+| `llm` | llm | The exact messages the model received, its answer, token usage, model name (for LangSmith's cost tracking) and time to first token. |
+| `text_to_speech` | tool | Voice turns: synthesis time. |
+
+The phone agent's knowledge searches are sent as `phone_knowledge_search` retriever runs. Thumbs up and down in the console reach the same run as `caller_rating` feedback.
+- **Privacy:** emails and phone numbers are masked before anything leaves the server, and `TRACE_STORE_TEXT=false` hides all text.
+- **No effect on calls:** traces are assembled after the turn from the measured stage times and sent by the SDK in the background, so LangSmith never adds latency to a call.
+
+Run the evaluation suites as LangSmith experiments, to compare prompt versions or retrieval settings side by side:
+
+```bash
+python -m evaluation langsmith --suite retrieval
+```
+
+```bash
+python -m evaluation langsmith --suite answers
+```
+
+The golden set is synced to a LangSmith dataset (`LANGSMITH_DATASET`): one example per case, with edited cases updated and removed ones deleted. Each experiment records the prompt version and retrieval settings as metadata. Its scores are the same functions as the local suites: context hit, hit@1, reciprocal rank, precision, evidence recall; and for answers, refusal correctness, speakability, keywords, plus the LLM judge's correctness and faithfulness. `--kb live` uses the questions generated from your own documents.
+
 ## Configuration
 
 All settings are environment variables (see [`.env.example`](.env.example) for the full list).
@@ -187,7 +222,9 @@ All settings are environment variables (see [`.env.example`](.env.example) for t
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Telephony. | none |
 | `VOBIZ_*`, `OUTBOUND_TRUNK_ID` | SIP trunk for phone calls. | none |
 | `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_EXPENSIVE_PER_MINUTE` | Per-client request limits. | 120, 30 |
-| `EMBEDDING_MODEL` | Sentence-transformers model for the knowledge base. Changing it requires `scripts/reindex_kb.py`. | `all-MiniLM-L6-v2` |
+| `EMBEDDING_MODEL` | Embedding model for the knowledge base. Changing it requires `scripts/reindex_kb.py`. | `all-MiniLM-L6-v2` |
+| `EMBEDDING_BACKEND`, `QUERY_CACHE_SIZE` | `auto` runs all-MiniLM-L6-v2 on ONNX Runtime and other models on sentence-transformers; recent query vectors kept in memory. | `auto`, 2048 |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_DATASET` | Send traces and feedback to LangSmith; project, region endpoint and evaluation dataset name. | off, none, `ai-calling-agent`, US, `calling-agent-golden` |
 | `RETRIEVAL_MODE`, `LEXICAL_WEIGHT` | `hybrid` (meaning + keywords) or `dense`; weight of the keyword match. | `hybrid`, 0.2 |
 | `TOP_K_RETRIEVAL`, `RELEVANCE_MARGIN` | Passages given to the model; how far below the best match a passage may score. | 3, 0.15 |
 | `ENABLE_RERANKER` | Cross-encoder re-ranking of the candidates. | `false` |
@@ -310,11 +347,13 @@ voice_agent/
   vector_store.py           ChromaDB knowledge base
   document_processor.py     PDF / URL / text ingestion
   speech.py                 Makes answers speakable (no markdown, ₹ → rupees)
+  embeddings.py             ONNX embedding model with length-aware padding; query-vector cache
   tracing.py                Per-turn traces, summaries and time series
+  observability.py          LangSmith export: traces, threads, feedback, masking
   booking/                  nlu.py · dialog.py · calcom.py · store.py
   telephony/                agent.py · tools.py · outbound.py
   server/                   app.py · security.py · schemas.py · routes/
-evaluation/                 Golden questions, dialog scenarios, metrics, LLM judge, CLI, report
+evaluation/                 Golden questions, dialog scenarios, metrics, LLM judge, CLI, report, LangSmith experiments
 static/                     Web console: ES modules, no build step, self-hosted font
 scripts/                    seed_kb.py · reindex_kb.py · latency_probe.py · generate_palette.py · check_llm.py · check_calcom.py
 tests/                      Test suite

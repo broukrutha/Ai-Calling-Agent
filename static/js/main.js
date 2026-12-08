@@ -186,6 +186,10 @@ function renderSystemStatus(health) {
   if (telephony.configured && telephony.outbound) rows.push(statusRow('Telephony', 'LiveKit and SIP trunk', 'Ready', 'good'));
   else if (telephony.configured) rows.push(statusRow('Telephony', 'Inbound only: no outbound trunk', 'Partial', 'warn'));
   else rows.push(statusRow('Telephony', 'LiveKit and SIP settings are missing', 'Not configured', ''));
+  const observe = health.observability || {};
+  if (observe.langsmith === 'on') rows.push(statusRow('Observability', `LangSmith · ${observe.project}`, 'Enabled', 'good'));
+  else if (observe.langsmith === 'missing_key') rows.push(statusRow('Observability', 'LANGSMITH_TRACING is on but LANGSMITH_API_KEY is empty', 'Not configured', 'warn'));
+  else rows.push(statusRow('Observability', 'Traces stay on this server. Add LANGSMITH_API_KEY for LangSmith', 'Local', ''));
   rows.push(health.auth_required
     ? statusRow('Access control', 'Admin token required for changes', 'Protected', 'good')
     : statusRow('Access control', 'No admin token set on the server', 'Open', 'warn'));

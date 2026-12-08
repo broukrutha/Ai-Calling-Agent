@@ -204,7 +204,8 @@ class HybridRetriever:
         # A follow-up also searches with the previous turn folded in. Matches found
         # only that way are discounted, so the new topic ranks ahead of the old one.
         weights = [1.0] + [FOLLOWUP_CONTEXT_WEIGHT] * (len(queries) - 1)
-        for weight, hits in zip(weights, self.vs.dense_search(queries, depth), strict=True):
+        vectors = self.vs.embed_queries(queries)            # one model call per turn, cached across turns
+        for weight, hits in zip(weights, self.vs.dense_search_vectors(vectors, depth), strict=True):
             for hit in hits:
                 dense_scores[hit.id] = max(dense_scores.get(hit.id, 0.0), hit.score * weight)
                 texts[hit.id] = hit
@@ -220,8 +221,8 @@ class HybridRetriever:
                     texts[hit.id] = self._chunks[hit.id]
             # Strong keyword matches the embedding search missed get a real dense score.
             missing = [chunk_id for chunk_id in coverage if chunk_id not in dense_scores and chunk_id in texts]
-            for weight, query in zip(weights, queries, strict=True):
-                for chunk_id, score in self.vs.similarity(query, missing).items():
+            for weight, vector in zip(weights, vectors, strict=True):
+                for chunk_id, score in self.vs.similarity_to(vector, missing).items():
                     dense_scores[chunk_id] = max(dense_scores.get(chunk_id, 0.0), score * weight)
 
         # Score fusion: meaning first, plus a bonus for matching the question's

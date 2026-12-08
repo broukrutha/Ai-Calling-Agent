@@ -22,7 +22,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from voice_agent import __version__, config
+from voice_agent import __version__, config, observability
 from voice_agent.booking import calcom, store
 from voice_agent.document_processor import IngestError
 from voice_agent.logging_config import configure_logging, request_id_var
@@ -62,6 +62,7 @@ async def _lifespan(app: FastAPI):
     if task is not None and not task.done():
         task.cancel()
     await services.close()
+    observability.flush()      # send LangSmith runs still queued
     await calcom.close()
     store.close()
     logger.info("Shutdown complete")

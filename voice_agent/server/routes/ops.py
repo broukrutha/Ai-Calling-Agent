@@ -8,7 +8,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
-from voice_agent import tracing
+from voice_agent import observability, tracing
 from voice_agent.server.deps import Services, get_services
 from voice_agent.server.schemas import FeedbackRequest
 from voice_agent.server.security import rate_limit, require_admin
@@ -69,4 +69,5 @@ async def feedback(req: FeedbackRequest) -> dict:
     found = await asyncio.to_thread(tracing.set_feedback, req.trace_id, req.rating, req.comment)
     if not found:
         raise HTTPException(status_code=404, detail="That answer could not be found.")
+    await asyncio.to_thread(observability.send_feedback, req.trace_id, req.rating, req.comment)
     return {"status": "ok"}

@@ -180,6 +180,11 @@ CHROMA_PERSIST_DIR: str = _env_str("CHROMA_PERSIST_DIR", "./chroma_db")
 CHROMA_COLLECTION_NAME: str = _env_str("CHROMA_COLLECTION_NAME", "voice_agent_kb")
 # Changing the model requires rebuilding the index: python scripts/reindex_kb.py
 EMBEDDING_MODEL: str = _env_str("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+# auto: all-MiniLM-L6-v2 runs on ONNX Runtime (no PyTorch, ~10x faster per query);
+# other models use sentence-transformers. "sentence-transformers" forces that path.
+EMBEDDING_BACKEND: str = _env_str("EMBEDDING_BACKEND", "auto").lower()
+# Recent query vectors kept in memory: repeated questions skip the model.
+QUERY_CACHE_SIZE: int = _env_int("QUERY_CACHE_SIZE", 2048)
 
 # Chunks are packed from whole paragraphs and list items up to this many characters.
 CHUNK_SIZE: int = _env_int("CHUNK_SIZE", 600)
@@ -208,6 +213,13 @@ TRACING_ENABLED: bool = _env_bool("TRACING_ENABLED", True)
 # Store question and answer text in traces (emails and phone numbers are masked).
 TRACE_STORE_TEXT: bool = _env_bool("TRACE_STORE_TEXT", True)
 TRACE_RETENTION_DAYS: int = _env_int("TRACE_RETENTION_DAYS", 30)
+
+# ── LangSmith (optional): traces and evaluation experiments in LangSmith ────
+LANGSMITH_TRACING: bool = _env_bool("LANGSMITH_TRACING", False)
+LANGSMITH_API_KEY: str = _env_str("LANGSMITH_API_KEY", "")
+LANGSMITH_PROJECT: str = _env_str("LANGSMITH_PROJECT", "ai-calling-agent")
+LANGSMITH_ENDPOINT: str = _env_str("LANGSMITH_ENDPOINT", "")      # e.g. https://eu.api.smith.langchain.com
+LANGSMITH_DATASET: str = _env_str("LANGSMITH_DATASET", "calling-agent-golden")
 # Where generated evaluation datasets are written.
 EVAL_DATA_DIR: str = _env_str("EVAL_DATA_DIR", "./data/eval")
 
@@ -284,6 +296,8 @@ def validate() -> list[str]:
         errors.append("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
     if RETRIEVAL_MODE not in {"hybrid", "dense"}:
         errors.append(f"RETRIEVAL_MODE must be hybrid or dense, got {RETRIEVAL_MODE!r}.")
+    if EMBEDDING_BACKEND not in {"auto", "onnx", "sentence-transformers"}:
+        errors.append(f"EMBEDDING_BACKEND must be auto, onnx or sentence-transformers, got {EMBEDDING_BACKEND!r}.")
     if CAL_API_KEY and CAL_EVENT_TYPE_ID <= 0:
         errors.append("CAL_EVENT_TYPE_ID must be set when CAL_API_KEY is set.")
 

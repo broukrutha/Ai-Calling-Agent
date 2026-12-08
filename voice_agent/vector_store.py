@@ -22,6 +22,7 @@ from typing import Any
 from langchain_core.documents import Document
 
 from voice_agent import config
+from voice_agent.embeddings import QueryCache
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +32,13 @@ _embedder_lock = threading.Lock()
 
 
 def _default_embedder() -> Any:
-    """Load the embedding model once per process (it takes 1–3 seconds)."""
+    """Load the embedding model once per process."""
     global _shared_embedder
     with _embedder_lock:
         if _shared_embedder is None:
-            from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+            from voice_agent.embeddings import build_embedder
 
-            _shared_embedder = SentenceTransformerEmbeddingFunction(
-                model_name=config.EMBEDDING_MODEL, device="cpu"
-            )
-            logger.info("Embedding model loaded: %s", config.EMBEDDING_MODEL)
+            _shared_embedder = build_embedder(config.EMBEDDING_MODEL, config.EMBEDDING_BACKEND)
         return _shared_embedder
 
 
@@ -89,6 +87,7 @@ class VectorStore:
         self._available = False
         self._init_error: str | None = None
         self._lock = threading.Lock()
+        self._queries: QueryCache | None = None
         self.version = 0
 
         try:
@@ -96,6 +95,7 @@ class VectorStore:
 
             if self._embedder is None:
                 self._embedder = _default_embedder()
+            self._queries = QueryCache(self._embedder, config.QUERY_CACHE_SIZE)
             self._client = chromadb.PersistentClient(path=self._persist_dir)
             self._collection = self._open_collection()
             self._check_model()
@@ -106,21 +106,19 @@ class VectorStore:
             logger.exception("Knowledge base unavailable — continuing without document retrieval.")
 
     def _open_collection(self) -> Any:
+        """
+        Open the collection without a Chroma embedding function: this store
+        computes every vector itself (``_embedder``), so indexes built by an
+        older version, whose stored function was sentence-transformers, open
+        unchanged. Which model built them is checked by ``_check_model``.
+        """
         existing = {getattr(item, "name", item) for item in self._client.list_collections()}
         if self._name in existing:
-            try:
-                return self._client.get_collection(name=self._name, embedding_function=self._embedder)
-            except ValueError as exc:
-                if "embedding function" in str(exc).lower():
-                    raise RuntimeError(
-                        "The knowledge base was built with a different embedding model. Set EMBEDDING_MODEL "
-                        "back to it, or rebuild the index with: python scripts/reindex_kb.py"
-                    ) from exc
-                raise
+            return self._client.get_collection(name=self._name, embedding_function=None)
         metadata: dict[str, Any] = {"hnsw:space": "cosine"}
         if self._model_name:
             metadata["embedding_model"] = self._model_name
-        return self._client.create_collection(name=self._name, embedding_function=self._embedder, metadata=metadata)
+        return self._client.create_collection(name=self._name, embedding_function=None, metadata=metadata)
 
     def stored_model(self) -> str:
         """The embedding model the index was built with, when it can be told."""
@@ -187,10 +185,12 @@ class VectorStore:
                         self._collection.delete(ids=stale)
             for start in range(0, len(ids), _BATCH_SIZE):
                 batch = ids[start:start + _BATCH_SIZE]
+                texts = [unique[i][0] for i in batch]
                 self._collection.upsert(
                     ids=batch,
-                    documents=[unique[i][0] for i in batch],
+                    documents=texts,
                     metadatas=[unique[i][1] for i in batch],
+                    embeddings=[list(map(float, vector)) for vector in self._embedder(texts)],
                 )
             self.version += 1
         logger.info("Stored %d chunks (total %d).", len(ids), self._collection.count())
@@ -217,17 +217,32 @@ class VectorStore:
 
     # ── Read ─────────────────────────────────────────────────────────────────
 
+    def embed_queries(self, queries: list[str]) -> list[Any]:
+        """Query vectors, from the recent-query cache where possible (one model call for the rest)."""
+        self._require_available()
+        return self._queries.embed(queries)
+
+    def query_cache_stats(self) -> dict[str, int]:
+        cache = self._queries
+        return {"hits": cache.hits, "misses": cache.misses} if cache is not None else {"hits": 0, "misses": 0}
+
     def dense_search(self, queries: list[str], n: int) -> list[list[Candidate]]:
         """Nearest chunks for each query, best first, with no score cut-off."""
         if not self._available or not queries:
             return [[] for _ in queries]
+        return self.dense_search_vectors(self.embed_queries(queries), n)
+
+    def dense_search_vectors(self, vectors: list[Any], n: int) -> list[list[Candidate]]:
+        """``dense_search`` for vectors already computed (each query is embedded once per turn)."""
+        if not self._available or not vectors:
+            return [[] for _ in vectors]
         results = self._collection.query(
-            query_texts=queries,
+            query_embeddings=[list(map(float, vector)) for vector in vectors],
             n_results=max(n, 1),
             include=["documents", "metadatas", "distances"],
         )
         out: list[list[Candidate]] = []
-        for position in range(len(queries)):
+        for position in range(len(vectors)):
             ids = (results.get("ids") or [[]])[position]
             documents = (results.get("documents") or [[]])[position]
             metadatas = (results.get("metadatas") or [[]])[position]
@@ -242,13 +257,19 @@ class VectorStore:
         """Cosine similarity between ``query`` and specific stored chunks."""
         if not self._available or not ids:
             return {}
+        return self.similarity_to(self.embed_queries([query])[0], ids)
+
+    def similarity_to(self, vector: Any, ids: list[str]) -> dict[str, float]:
+        """``similarity`` for a query vector already computed."""
+        if not self._available or not ids:
+            return {}
         import numpy as np
 
         stored = self._collection.get(ids=ids, include=["embeddings"])
         vectors = stored.get("embeddings")
         if vectors is None or len(vectors) == 0:
             return {}
-        query_vector = np.asarray(self._embedder([query])[0], dtype=float)
+        query_vector = np.asarray(vector, dtype=float)
         matrix = np.asarray(vectors, dtype=float)
         norms = np.linalg.norm(matrix, axis=1) * (np.linalg.norm(query_vector) or 1.0)
         similarities = matrix @ query_vector / np.where(norms == 0, 1.0, norms)
@@ -275,7 +296,7 @@ class VectorStore:
         if not self._available:
             return []
         results = self._collection.query(
-            query_texts=[query],
+            query_embeddings=[list(map(float, self.embed_queries([query])[0]))],
             n_results=max(k or config.TOP_K_RETRIEVAL, 1),
             include=["documents", "metadatas", "distances"],
         )
