@@ -1,5 +1,6 @@
 """LangSmith experiments: dataset sync, the scorers, and a real aevaluate run (offline, no upload)."""
 
+import logging
 import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -12,6 +13,9 @@ from evaluation.dataset import load_cases
 from evaluation.runner import build_sample_store
 from tests.fakes import HashingEmbedder
 from voice_agent.rag_pipeline import RAGPipeline
+
+# The SDK keeps trying to upload the offline run's traces in the background; keep CI output readable.
+logging.getLogger("langsmith").disabled = True
 
 
 class FakeDatasets:

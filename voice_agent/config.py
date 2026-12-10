@@ -185,6 +185,11 @@ EMBEDDING_MODEL: str = _env_str("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 EMBEDDING_BACKEND: str = _env_str("EMBEDDING_BACKEND", "auto").lower()
 # Recent query vectors kept in memory: repeated questions skip the model.
 QUERY_CACHE_SIZE: int = _env_int("QUERY_CACHE_SIZE", 2048)
+# Contextual retrieval: when documents are added, the LLM writes a one-line search
+# context for every chunk (once, at indexing time; calls never wait for it).
+CONTEXTUAL_RETRIEVAL: bool = _env_bool("CONTEXTUAL_RETRIEVAL", True)
+CONTEXT_CONCURRENCY: int = _env_int("CONTEXT_CONCURRENCY", 4)
+CONTEXT_MAX_DOCUMENT_CHARS: int = _env_int("CONTEXT_MAX_DOCUMENT_CHARS", 24000)
 
 # Chunks are packed from whole paragraphs and list items up to this many characters.
 CHUNK_SIZE: int = _env_int("CHUNK_SIZE", 600)

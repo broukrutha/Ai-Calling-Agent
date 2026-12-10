@@ -25,18 +25,41 @@ THRESHOLDS_FILE = Path(__file__).resolve().parent / "thresholds.json"
 SUITES = ("retrieval", "dialog", "answers")
 
 
-def build_sample_store(embedding_function: Any = None) -> Any:
-    """Index ``sample_doc/`` into a throw-away vector store."""
+SAMPLE_CONTEXTS = Path(__file__).resolve().parent / "datasets" / "sample_contexts.json"
+
+
+def sample_documents() -> list[Any]:
+    """The chunks of ``sample_doc/``, exactly as an upload would produce them."""
     from voice_agent.document_processor import ingest
-    from voice_agent.vector_store import VectorStore
+
+    docs: list[Any] = []
+    for path in sorted(SAMPLE_DOCS.iterdir()):
+        if path.suffix.lower() in {".txt", ".md", ".pdf"}:
+            docs.extend(ingest(str(path), "file"))
+    return docs
+
+
+def build_sample_store(embedding_function: Any = None, contextual: bool = True) -> Any:
+    """
+    Index ``sample_doc/`` into a throw-away vector store. With ``contextual``,
+    chunks get the search contexts committed in ``datasets/sample_contexts.json``
+    (contextual retrieval), so the suite needs no API key.
+    """
+    from voice_agent.vector_store import VectorStore, chunk_id
 
     store = VectorStore(persist_dir=tempfile.mkdtemp(prefix="eval-kb-"), collection_name="eval_sample",
                         embedding_function=embedding_function)
     if not store.is_available():
         raise RuntimeError(f"The embedding model could not be loaded: {store.init_error}")
-    for path in sorted(SAMPLE_DOCS.iterdir()):
-        if path.suffix.lower() in {".txt", ".md", ".pdf"}:
-            store.add_documents(ingest(str(path), "file"))
+    docs = sample_documents()
+    if contextual and SAMPLE_CONTEXTS.exists():
+        contexts = json.loads(SAMPLE_CONTEXTS.read_text(encoding="utf-8"))["contexts"]
+        for doc in docs:
+            context = contexts.get(chunk_id(str(doc.metadata.get("source", "unknown")), doc.page_content.strip()))
+            if context:
+                doc.metadata["context"] = context
+    for source in sorted({str(doc.metadata.get("source")) for doc in docs}):
+        store.add_documents([doc for doc in docs if str(doc.metadata.get("source")) == source])
     return store
 
 

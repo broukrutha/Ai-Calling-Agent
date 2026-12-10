@@ -122,12 +122,55 @@ If the server finds an index built with a different embedding model, it says so 
 
 ## Retrieval
 
-Each document is split along its headings into passages of about 600 characters. Every passage carries its document and section path (*Clinic handbook › Payment and insurance*), which helps both search and citations. A question is then searched two ways:
+**Contextual hybrid retrieval**: keyword and meaning search, over chunks that carry a short model-written context, with no model call while a caller waits.
 
-- **by meaning**, with `all-MiniLM-L6-v2` embeddings, and
-- **by keywords**, with BM25 (stemmed, so *cancelling* matches *cancellation*; Hinglish filler words are ignored).
+1. **Chunking.** Each document is split along its headings into passages of about 600 characters. Every passage carries its document and section path (*Clinic handbook › Payment and insurance*).
+2. **Context, written once at upload** ([Contextual Retrieval](https://www.anthropic.com/engineering/contextual-retrieval)). When an LLM is configured, it writes one sentence situating each passage in its document, for example *"This chunk introduces the clinic: its background, how long it has been treating patients…"*. The context is embedded and keyword-indexed with the passage. The answering model and the citations still see only the passage. Unchanged passages keep their context when a document is uploaded again (`CONTEXTUAL_RETRIEVAL`). Without an LLM, passages are indexed without it.
+3. **Speech repair.** Speech-to-text often spells acronyms out ("no cost e m i", "full mouth o p g"). Runs of single letters are joined before searching.
+4. **Two searches, fused.** Meaning (`all-MiniLM-L6-v2` embeddings) and keywords (BM25, stemmed, Hinglish filler words ignored) are combined as: meaning score + 0.2 × keyword coverage². Passages far below the best are dropped. A **follow-up** such as *"And is it covered by insurance?"* is also searched with the previous exchange, discounted so the new topic ranks first. An optional cross-encoder re-ranker can be switched on with `ENABLE_RERANKER=true`.
 
-The two scores are fused: meaning first, plus a bonus for passages that contain the question's informative words. Passages far below the best match are dropped so the model is not distracted. A **follow-up** such as *"And is it covered by insurance?"* is also searched together with the previous exchange, but matches that only come from that context are discounted, so the new topic ranks first. An optional cross-encoder re-ranker can be switched on with `ENABLE_RERANKER=true`.
+**How it was chosen.** The test set has 83 answerable questions: the 55 golden questions plus 28 written to sound like real calls:
+- **10 speech-to-text mishearings:** "how much is a route canal", "do you take star help insurance".
+- **16 indirect questions:** "My kid has a toothache, which doctor should we see?", "How long have you been around?".
+- **2 Hinglish questions.**
+
+Every approach below was run through the same scoring:
+
+Production search, measured with the retrieval suite:
+
+| Search | Answer found | Ranked first | MRR | Relevant passages |
+|---|---|---|---|---|
+| Previous (hybrid, score fusion) | 95.2% | 87.9% | 0.916 | 72.3% |
+| + spelled letters joined | 96.4% | 90.4% | 0.934 | 73.1% |
+| **+ contextual retrieval (current)** | **98.8%** | **91.6%** | **0.948** | **83.3%** |
+
+The alternatives, measured with an experiment harness that uses the same scoring and a simplified copy of the search:
+
+| Approach | Answer found | Ranked first | MRR | Model call while the caller waits |
+|---|---|---|---|---|
+| Dense only | 96.4% | 85.5% | 0.902 | none |
+| BM25 only | 91.6% | 74.7% | 0.825 | none |
+| Hybrid with reciprocal rank fusion | 95.2% | 81.9% | 0.882 | none |
+| HyDE + spelled letters | 98.8% | 92.8% | 0.956 | **one per question** |
+| Contextual retrieval + spelled letters | 98.8% | 90.4% | 0.942 | none |
+
+**The decision:**
+- **HyDE** (embedding a model-written hypothetical answer with the question) is the most accurate single addition here: two more questions ranked first. But it puts a model round trip in front of every search, which a caller hears as silence.
+- **Contextual retrieval** gets nearly the same gain with the model work moved to upload time. It lifted the indirect questions from 88% to 94% found and from 69% to 88% ranked first. Relevant passages went from 72% to 83%, so the model reads less noise.
+- **For a voice agent, contextual retrieval is the right trade.** HyDE could be layered on top for text-only chat, where a few hundred milliseconds matter less.
+- **Other rejected approaches:**
+  - Reciprocal rank fusion scored lower and varied between identical runs.
+  - Query rewriting and multi-query search need the same per-turn model call as HyDE.
+  - ColBERT and cross-encoder re-ranking cost roughly 150–400 ms per query on a CPU in published measurements.
+  - Putting the whole knowledge base in every prompt ([CAG](https://arxiv.org/abs/2412.15605)) only works while the documents fit in the model's context.
+
+**How the contexts were made:** the sample documents' contexts were written by an LLM (Claude) with the same prompt the server uses. So were the HyDE answers, written without the documents, as a model would at question time. The contexts are committed in `evaluation/datasets/sample_contexts.json` so CI measures contextual retrieval without an API key. Your model's contexts will differ; to write them with it and measure again:
+
+```bash
+python -m evaluation sample-contexts
+```
+
+The dense, BM25 and RRF rows use no contexts.
 
 **Speed.** A search takes about 5 ms (p50; 8 ms p95 on the sample documents, 12 ms p95 at 1,000 passages):
 - **Embedding:** the embedding model runs on ONNX Runtime, padding each question only to its own length. The previous setup padded every input to 256 tokens, so a ten-token question cost about 30 ms instead of about 2 ms. The vectors are identical (largest difference 3×10⁻⁸), and PyTorch is no longer loaded.
@@ -136,7 +179,7 @@ The two scores are fused: meaning first, plus a bonus for passages that contain 
 
 **Answer cache.** A standalone question that was answered before is served from memory, with its audio, until the documents change. That covers the first question of a call and any later question that isn't a follow-up. A *semantic* cache (reusing answers for similar questions) was measured and rejected. With this embedding model, true paraphrases score as low as 0.18–0.63, while "root canal on a back tooth" and "on a front tooth" score 0.906, and those have different prices. Any threshold would either never hit or serve wrong answers.
 
-Measured on the golden set (55 answerable questions about the sample documents, scored by whether the passage containing the answer's evidence was retrieved):
+**History.** The first retrieval upgrade, measured on the golden set as it was then (55 answerable questions, scored by whether the passage containing the answer's evidence was retrieved):
 
 | | Before | Now |
 |---|---|---|
@@ -223,6 +266,7 @@ All settings are environment variables (see [`.env.example`](.env.example) for t
 | `VOBIZ_*`, `OUTBOUND_TRUNK_ID` | SIP trunk for phone calls. | none |
 | `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_EXPENSIVE_PER_MINUTE` | Per-client request limits. | 120, 30 |
 | `EMBEDDING_MODEL` | Embedding model for the knowledge base. Changing it requires `scripts/reindex_kb.py`. | `all-MiniLM-L6-v2` |
+| `CONTEXTUAL_RETRIEVAL`, `CONTEXT_CONCURRENCY`, `CONTEXT_MAX_DOCUMENT_CHARS` | Write a search context for every passage at upload (needs an LLM key); parallel calls; how much of a long document the model sees. | on, 4, 24000 |
 | `EMBEDDING_BACKEND`, `QUERY_CACHE_SIZE` | `auto` runs all-MiniLM-L6-v2 on ONNX Runtime and other models on sentence-transformers; recent query vectors kept in memory. | `auto`, 2048 |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_DATASET` | Send traces and feedback to LangSmith; project, region endpoint and evaluation dataset name. | off, none, `ai-calling-agent`, US, `calling-agent-golden` |
 | `RETRIEVAL_MODE`, `LEXICAL_WEIGHT` | `hybrid` (meaning + keywords) or `dense`; weight of the keyword match. | `hybrid`, 0.2 |
@@ -348,6 +392,7 @@ voice_agent/
   document_processor.py     PDF / URL / text ingestion
   speech.py                 Makes answers speakable (no markdown, ₹ → rupees)
   embeddings.py             ONNX embedding model with length-aware padding; query-vector cache
+  contextual.py             Contextual retrieval: model-written chunk contexts at upload; speech repairs
   tracing.py                Per-turn traces, summaries and time series
   observability.py          LangSmith export: traces, threads, feedback, masking
   booking/                  nlu.py · dialog.py · calcom.py · store.py

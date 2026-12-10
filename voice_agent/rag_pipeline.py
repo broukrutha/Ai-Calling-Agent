@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from voice_agent import config
+from voice_agent.contextual import index_text, join_spelled_letters
 from voice_agent.lexical import BM25Index
 from voice_agent.sarvam_client import LLMResult, SarvamClient
 from voice_agent.vector_store import Candidate, VectorStore
@@ -183,7 +184,9 @@ class HybridRetriever:
             if signature != self._signature:
                 chunks = self.vs.all_chunks()
                 self._chunks = {chunk.id: chunk for chunk in chunks}
-                self._index = BM25Index().build([chunk.id for chunk in chunks], [chunk.text for chunk in chunks])
+                self._index = BM25Index().build(
+                    [chunk.id for chunk in chunks], [index_text(chunk.text, chunk.metadata) for chunk in chunks]
+                )
                 self._signature = signature
                 logger.info("Keyword index built over %d chunks", len(chunks))
             return self._index
@@ -192,6 +195,7 @@ class HybridRetriever:
         self, question: str, history: list[dict[str, str]] | None = None, k: int | None = None
     ) -> tuple[list[Passage], str, bool]:
         """Blocking search. Returns (passages, query searched, was follow-up)."""
+        question = join_spelled_letters(question)          # "no cost e m i" → "no cost emi"
         k = k or config.TOP_K_RETRIEVAL
         if is_broad(question):
             k = max(k * 2, 5)

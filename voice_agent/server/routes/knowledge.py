@@ -7,8 +7,9 @@ import time
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from voice_agent import config
+from voice_agent.contextual import add_context
 from voice_agent.document_processor import ingest
-from voice_agent.server.deps import Services, get_services
+from voice_agent.server.deps import AgentUnavailableError, Services, get_services
 from voice_agent.server.schemas import IngestTextRequest, IngestURLRequest
 from voice_agent.server.security import rate_limit, require_admin
 
@@ -19,12 +20,23 @@ _admin_write = [Depends(require_admin), Depends(rate_limit("expensive"))]
 
 
 async def _ingest(services: Services, source: str | bytes, kind: str, name: str) -> dict:
-    """Parse, chunk and embed off the event loop so live calls are not stalled."""
-    def work() -> int:
-        return services.vector_store.add_documents(ingest(source, kind, name=name))
-
-    chunks = await asyncio.to_thread(work)
-    return {"status": "ok", "chunks_added": chunks, "source": name}
+    """
+    Parse and chunk off the event loop, give each chunk its search context
+    (contextual retrieval, when an LLM is configured), then embed and store.
+    """
+    docs = await asyncio.to_thread(ingest, source, kind, name=name)
+    with_context = 0
+    if config.CONTEXTUAL_RETRIEVAL and docs and services.agent_ready:
+        try:
+            client = services.agent.client
+        except AgentUnavailableError:
+            client = None
+        if client is not None:
+            store = services.vector_store
+            docs, stats = await add_context(docs, client, existing=store.contexts_for)
+            with_context = stats["generated"] + stats["reused"]
+    chunks = await asyncio.to_thread(services.vector_store.add_documents, docs)
+    return {"status": "ok", "chunks_added": chunks, "source": name, "with_context": with_context}
 
 
 @router.post("/ingest/text", tags=["Knowledge Base"], dependencies=_admin_write)

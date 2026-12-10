@@ -712,7 +712,8 @@ function setIngesting(busy, text = '') {
 function finishIngest(result, label) {
   setIngesting(false);
   if (!result.ok) { toast(errorText(result, 'That source could not be added.'), 'bad'); return false; }
-  toast(`${label} added: ${plural(result.data.chunks_added, 'passage')} indexed.`);
+  const context = result.data.with_context ? `, ${result.data.with_context} with search context` : '';
+  toast(`${label} added: ${plural(result.data.chunks_added, 'passage')} indexed${context}.`);
   loadSources();
   return true;
 }

@@ -3,12 +3,17 @@ Rebuild the knowledge-base index with the current settings.
 
     python scripts/reindex_kb.py
 
+    python scripts/reindex_kb.py --add-context     # also write search contexts that are missing
+
 Use it after changing EMBEDDING_MODEL. Every stored passage is re-embedded
-with the configured model; nothing has to be uploaded again. To also apply a
-new chunking strategy, ingest the original files again instead
-(python scripts/seed_kb.py <files>): re-ingesting a source replaces it.
+with the configured model; nothing has to be uploaded again. Search contexts
+(contextual retrieval) are kept; --add-context asks the LLM to write them for
+passages that have none, which upgrades a knowledge base built before
+contextual retrieval. To also apply a new chunking strategy, ingest the
+original files again instead (python scripts/seed_kb.py <files>).
 """
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -18,6 +23,18 @@ from langchain_core.documents import Document  # noqa: E402
 
 from voice_agent import config  # noqa: E402
 from voice_agent.logging_config import configure_logging  # noqa: E402
+
+
+async def _add_context(documents: list[Document]) -> int:
+    from voice_agent.contextual import add_context
+    from voice_agent.sarvam_client import SarvamClient
+
+    client = SarvamClient()
+    try:
+        _, stats = await add_context(documents, client)
+    finally:
+        await client.close()
+    return stats["generated"]
 
 
 def main() -> int:
@@ -38,6 +55,12 @@ def main() -> int:
         for text, metadata in zip(data.get("documents") or [], data.get("metadatas") or [], strict=False)
         if text
     ]
+    if "--add-context" in sys.argv[1:] and documents:
+        if not config.SARVAM_API_KEY:
+            print("--add-context needs SARVAM_API_KEY and an LLM key.")
+            return 1
+        written = asyncio.run(_add_context([doc for doc in documents if not doc.metadata.get("context")]))
+        print(f"Search context written for {written} passages.")
     print(f"Re-embedding {len(documents)} passages with {config.EMBEDDING_MODEL} …")
 
     backup = Path(config.CHROMA_PERSIST_DIR) / "reindex_backup.jsonl"

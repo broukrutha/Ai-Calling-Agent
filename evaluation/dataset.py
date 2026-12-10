@@ -27,7 +27,10 @@ from pathlib import Path
 
 DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
 DEFAULT_DATASET = DATASETS_DIR / "golden.jsonl"
-CASE_TYPES = {"factoid", "paraphrase", "keyword", "code_mixed", "followup", "topic_switch", "unanswerable"}
+# asr_noise: speech-to-text mishearings ("route canal", "e m i"); indirect: everyday caller phrasing
+# with little word overlap ("How long have you been around?").
+CASE_TYPES = {"factoid", "paraphrase", "keyword", "code_mixed", "followup", "topic_switch", "unanswerable",
+              "asr_noise", "indirect"}
 
 
 @dataclass(frozen=True)

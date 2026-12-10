@@ -22,6 +22,7 @@ from typing import Any
 from langchain_core.documents import Document
 
 from voice_agent import config
+from voice_agent.contextual import index_text
 from voice_agent.embeddings import QueryCache
 
 logger = logging.getLogger(__name__)
@@ -42,8 +43,12 @@ def _default_embedder() -> Any:
         return _shared_embedder
 
 
-def _chunk_id(source: str, text: str) -> str:
+def chunk_id(source: str, text: str) -> str:
+    """Stable id of a chunk: the same text from the same source is the same chunk."""
     return hashlib.sha256(f"{source}\x00{text}".encode()).hexdigest()[:32]
+
+
+_chunk_id = chunk_id
 
 
 def _clean_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -186,15 +191,30 @@ class VectorStore:
             for start in range(0, len(ids), _BATCH_SIZE):
                 batch = ids[start:start + _BATCH_SIZE]
                 texts = [unique[i][0] for i in batch]
+                metadatas = [unique[i][1] for i in batch]
+                # The vector covers the chunk's search context too (contextual retrieval);
+                # the stored document stays the chunk itself.
+                indexed = [index_text(text, metadata) for text, metadata in zip(texts, metadatas, strict=True)]
                 self._collection.upsert(
                     ids=batch,
                     documents=texts,
-                    metadatas=[unique[i][1] for i in batch],
-                    embeddings=[list(map(float, vector)) for vector in self._embedder(texts)],
+                    metadatas=metadatas,
+                    embeddings=[list(map(float, vector)) for vector in self._embedder(indexed)],
                 )
             self.version += 1
         logger.info("Stored %d chunks (total %d).", len(ids), self._collection.count())
         return len(ids)
+
+    def contexts_for(self, ids: list[str]) -> dict[str, str]:
+        """Search contexts already stored for these chunk ids (re-uploads reuse them)."""
+        if not self._available or not ids:
+            return {}
+        found = self._collection.get(ids=ids, include=["metadatas"])
+        return {
+            chunk: str(metadata.get("context"))
+            for chunk, metadata in zip(found.get("ids") or [], found.get("metadatas") or [], strict=False)
+            if metadata and metadata.get("context")
+        }
 
     def delete_source(self, source: str) -> int:
         """Remove every chunk that came from ``source``. Returns the number removed."""

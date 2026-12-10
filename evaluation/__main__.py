@@ -7,6 +7,7 @@ Evaluation command line.
     python -m evaluation generate --limit 30              # questions from your own documents
     python -m evaluation export-feedback                  # poorly rated answers → draft cases
     python -m evaluation langsmith --suite retrieval      # the same suite as a LangSmith experiment
+    python -m evaluation sample-contexts                  # rewrite the sample documents' search contexts
 
 ``run`` exits with status 1 when a regression threshold is missed.
 """
@@ -174,6 +175,29 @@ async def _langsmith(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _sample_contexts(args: argparse.Namespace) -> int:
+    """Rewrite the committed search contexts of the sample documents with your own LLM."""
+    from evaluation.runner import SAMPLE_CONTEXTS, sample_documents
+    from voice_agent.contextual import add_context
+    from voice_agent.vector_store import chunk_id
+
+    client = await _client()
+    if client is None:
+        print("Set SARVAM_API_KEY and an LLM key to write contexts.")
+        return 1
+    docs, stats = await add_context(sample_documents(), client)
+    data = json.loads(SAMPLE_CONTEXTS.read_text(encoding="utf-8")) if SAMPLE_CONTEXTS.exists() else {"about": ""}
+    data["contexts"] = {
+        chunk_id(str(doc.metadata.get("source", "unknown")), doc.page_content.strip()): doc.metadata["context"]
+        for doc in docs if doc.metadata.get("context")
+    }
+    SAMPLE_CONTEXTS.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Wrote {stats['generated']} contexts to {SAMPLE_CONTEXTS} ({stats['failed']} failed). "
+          "Run `python -m evaluation run --suite retrieval` to measure them.")
+    await client.close()
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m evaluation", description="Evaluate the AI Calling Agent.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -192,6 +216,8 @@ def main() -> int:
 
     export = commands.add_parser("export-feedback", help="export poorly rated answers as draft cases")
     export.add_argument("--out", default="data/eval/feedback.jsonl")
+
+    commands.add_parser("sample-contexts", help="rewrite the sample documents' search contexts with your LLM")
 
     smith = commands.add_parser("langsmith", help="run a suite as a LangSmith experiment (needs LANGSMITH_API_KEY)")
     smith.add_argument("--suite", choices=["retrieval", "answers"], default="retrieval")
@@ -212,6 +238,8 @@ def main() -> int:
         return asyncio.run(_generate(args))
     if args.command == "langsmith":
         return asyncio.run(_langsmith(args))
+    if args.command == "sample-contexts":
+        return asyncio.run(_sample_contexts(args))
     return _export(args)
 
 

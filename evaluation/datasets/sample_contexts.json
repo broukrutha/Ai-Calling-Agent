@@ -1,0 +1,30 @@
+{
+  "about": "Search contexts for the chunks of sample_doc/, written once by an LLM (Claude) with voice_agent.contextual.CONTEXT_PROMPT, so the retrieval suite measures contextual retrieval without an API key. Keyed by chunk id: a chunk whose text changes gets no context until this file is regenerated with `python -m evaluation sample-contexts`.",
+  "contexts": {
+    "4cef36e0e1ff12f4fb2154a2e8012667": "This is the title of the Sunrise Dental Care patient handbook, noting it is a sample document about a fictional clinic.",
+    "f53a5b9db6118e1ab3b765bf7af85138": "This chunk is the handbook's introduction to Sunrise Dental Care: the practice's background, how long it has been treating patients, its two Hyderabad branches, the kinds of dentistry offered and the languages its team speaks.",
+    "b3a3278d35a43b84c726bdccc5f5f484": "This chunk gives the location, weekly opening hours and visitor parking for the clinic's Banjara Hills branch.",
+    "b9f9d765c5781f5eeceb3247ab870358": "This chunk gives the location, opening hours (including Sunday and Saturday closure) and paid parking for the Gachibowli branch, plus the public holidays when both branches close.",
+    "da9d42299488b231db127b143b929421": "This chunk is the first part of the clinic's price list in rupees: consultation, cleaning, fillings, root canal treatment by tooth, crowns and extractions.",
+    "c5d58fb0884bb50a4038272fad8245f5": "This chunk is the second part of the clinic's price list in rupees: whitening, braces and aligners, implants and X-rays.",
+    "671c4f44cb4b33691c5b38487693bbe7": "This chunk explains how patients can pay at the clinic (payment methods, EMI instalment plans with credit cards) and which health insurers are accepted for cashless treatment or reimbursement.",
+    "1f64f762c63e2739d0752970bbe7aa13": "This chunk explains how to book an appointment and what new patients should do and bring before their first visit to the clinic.",
+    "c5e7b4be7f09ca379827a6efa3938098": "This chunk sets out the clinic's rescheduling and cancellation policy, the fee for late cancellations or no-shows, and what happens if a patient arrives late.",
+    "3bfed753047472c03acc85f1d5f1beb6": "This chunk covers the clinic's dental care for children: minimum age, parental supervision, what a child's first visit includes and costs, and when children's appointments are available.",
+    "df95a44856753ea56e7341cda5de25db": "This chunk explains what patients should do in a dental emergency such as severe pain, swelling or a knocked-out tooth, including how to reach the on-call dentist and their hours.",
+    "95985769e8552467b47601db730b6d49": "This chunk lists the clinic's dentists, their specialities and which branch and days each one works.",
+    "3612467bb0f6bdc12405248c6b6d3a26": "This chunk describes the clinic's hygiene and infection-control practices: instrument sterilisation and single-use disposables.",
+    "4022b0ae305994aae0b86bb5f9208418": "This chunk describes accessibility at both branches for patients with limited mobility, including step-free access, lifts and wheelchairs.",
+    "2e4227963020e6af76938df577441501": "This chunk explains how patients can obtain copies of their dental records and X-rays and how long the clinic keeps records.",
+    "bcc07a6bbe043d8ba2b5e50693070ce5": "This chunk introduces the Sarvam AI voice agent described in the sample knowledge base and its use of retrieval-augmented generation.",
+    "eb20f9966479454fc9e28b7577047c31": "This chunk lists the main features of the Sarvam AI voice agent: speech recognition, document-grounded answers, speech synthesis, language support and target latency.",
+    "d162ec7ce95766d172121897bce5c1ce": "This chunk describes the Sarvam AI models the voice agent uses for speech-to-text, the language model and text-to-speech.",
+    "d089ea78723ff4f08a9f3a6bccd2b6bb": "This chunk gives the pricing of the Sarvam AI APIs used by the voice agent and the free credits for new users.",
+    "64dd7e55256dab3292b619dd607e0241": "This chunk gives the step-by-step setup instructions for installing and running the voice agent.",
+    "050459980c3c4bf7a2384ff577ca9a1f": "This chunk describes the voice agent's architecture and the latency of each step from microphone to spoken reply.",
+    "5b659921caf8737a76396c38d0a1e03d": "This chunk lists the languages the voice agent supports, including mixed-language input.",
+    "6c0464e2558efe18a485f099ededdae1": "This chunk explains the voice agent's data privacy: where documents are processed and whether audio is stored.",
+    "4d88f401308d659ddd9d720a231ddd76": "This chunk lists the hardware and software requirements for running the voice agent.",
+    "9791444462c6d073688112d87273e3aa": "This chunk explains where to get support for the Sarvam AI APIs and the voice agent."
+  }
+}

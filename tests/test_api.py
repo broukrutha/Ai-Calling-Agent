@@ -176,7 +176,7 @@ def test_pdf_upload_limits(client, monkeypatch):
 
 def test_ingest_list_and_delete_sources(client):
     added = client.post("/ingest/text", json={"text": "Parking is free for visitors.", "name": "Parking"})
-    assert added.json() == {"status": "ok", "chunks_added": 1, "source": "Parking"}
+    assert added.json() == {"status": "ok", "chunks_added": 1, "source": "Parking", "with_context": 1}
     assert client.get("/kb/info").json()["total_chunks"] == 2
 
     sources = client.get("/kb/sources").json()["sources"]
