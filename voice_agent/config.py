@@ -142,7 +142,7 @@ GROQ_API_KEY: str = _env_str("GROQ_API_KEY")
 GROQ_MODEL: str = _env_str("GROQ_MODEL", "llama-3.1-8b-instant")
 GROQ_BASE_URL: str = _env_str("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
-SARVAM_LLM_MODEL: str = _env_str("SARVAM_LLM_MODEL", "sarvam-m")
+SARVAM_LLM_MODEL: str = _env_str("SARVAM_LLM_MODEL", "sarvam-105b")
 
 LLM_MAX_TOKENS: int = _env_int("LLM_MAX_TOKENS", 512)
 LLM_TEMPERATURE: float = _env_float("LLM_TEMPERATURE", 0.2)
