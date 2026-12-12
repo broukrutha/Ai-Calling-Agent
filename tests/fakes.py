@@ -24,6 +24,8 @@ class FakeProviderClient:
         self.tts_delays: dict[str, float] = {}
         self.tts_calls: list[tuple[str, str]] = []
         self.llm_calls: list[dict] = []
+        self.complete_calls: list[list[dict]] = []
+        self.context_reply = "This chunk is from the uploaded document."
         self.closed = False
 
     async def transcribe(self, audio_bytes, language_code="unknown", audio_format="webm"):
@@ -33,6 +35,12 @@ class FakeProviderClient:
         self.llm_calls.append(
             {"message": user_message, "context": context, "history": list(history or []), "language": language}
         )
+
+    async def complete(self, messages, max_tokens=None, temperature=None):
+        self.complete_calls.append(messages)
+        if self.llm_down:
+            raise LLMUnavailableError("down")
+        return LLMResult(answer=self.context_reply, input_tokens=50, output_tokens=12, latency_ms=3.0, provider="fake")
 
     async def generate(self, user_message, context="", system_prompt=None, history=None, language="en-IN"):
         self._record(user_message, context, history, language)
