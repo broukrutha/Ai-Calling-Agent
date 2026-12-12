@@ -157,7 +157,7 @@ class VectorStore:
 
     def _require_available(self) -> None:
         if not self._available:
-            raise RuntimeError("The knowledge base is unavailable: the embedding model could not be loaded.")
+            raise RuntimeError(f"The knowledge base is unavailable: {self._init_error or 'the embedding model could not be loaded.'}")
 
     # ── Write ────────────────────────────────────────────────────────────────
 
