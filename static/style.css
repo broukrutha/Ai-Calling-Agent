@@ -24,6 +24,7 @@
   font-display: swap;
 }
 @property --orb-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@property --live-tint { syntax: '<color>'; inherits: true; initial-value: #5b5ff0; }
 
 :root {
   --font: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -534,6 +535,8 @@ kbd {
 :root[data-theme='dark'] .seg.active { background: var(--surface-4); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .seg.active { background: var(--surface-4); } }
 .segmented-sm .seg { padding: 3px 10px; font-size: 12.5px; }
+.segmented-full { display: flex; }
+.segmented-full .seg { flex: 1; }
 .panel > .segmented { margin-bottom: 16px; }
 
 /* ── Forms ───────────────────────────────────────────────────────────────── */
@@ -691,6 +694,85 @@ input[type='date']::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: p
 .avatar .aurora-core { box-shadow: inset 0 -2px 4px rgb(0 0 0 / 0.15); }
 
 /* ══════════════════════════════════════════════════════════════════════════
+   Live call (full screen)
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.live-view {
+  --orb-a: #5b5ff0; --orb-b: #a35cf0; --orb-c: #38b6f0; --orb-speed: 6s;
+  --live-tint: var(--orb-a);
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  border: 0; color: var(--text);
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 40%, color-mix(in srgb, var(--live-tint) 16%, var(--bg)) 0%, var(--bg) 72%);
+  transition: --live-tint 0.6s ease;
+}
+.live-view[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; justify-items: center; animation: fade-in 0.25s; }
+.live-view::backdrop { background: var(--bg); }
+.live-view[data-state='listening'] { --orb-speed: 6s; }
+.live-view[data-state='hearing'] { --orb-a: #10b981; --orb-b: #14b8a6; --orb-c: #5b5ff0; --orb-speed: 3s; }
+.live-view[data-state='thinking'] { --orb-a: #f59e0b; --orb-b: #f97316; --orb-c: #ec4899; --orb-speed: 1.4s; }
+.live-view[data-state='speaking'] { --orb-a: #8b5cf6; --orb-b: #5b5ff0; --orb-c: #22d3ee; --orb-speed: 2.4s; }
+.live-view[data-state='muted'] { --orb-a: #8b8f99; --orb-b: #a3a7b0; --orb-c: #6f7480; --orb-speed: 14s; }
+
+.live-top { display: flex; align-items: center; justify-content: space-between; width: 100%; max-width: 960px; }
+.live-badge {
+  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 999px;
+  color: var(--text-2); background: color-mix(in srgb, var(--surface) 70%, transparent);
+  border: 1px solid var(--border); font-size: 13px; font-weight: 550;
+  backdrop-filter: blur(8px);
+}
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good-solid); animation: beacon 2.6s ease-out infinite; }
+.live-view[data-state='muted'] .live-dot { background: var(--text-3); animation: none; }
+.live-timer { color: var(--text-3); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.live-min { width: 40px; height: 40px; border-radius: 50%; }
+.live-min .icon { width: 20px; height: 20px; }
+
+.live-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 0; text-align: center; }
+.live-orb { position: relative; width: clamp(150px, 30vmin, 250px); aspect-ratio: 1; margin-bottom: 36px; }
+.live-orb .aurora-glow { inset: -10%; opacity: 0.45; filter: blur(40px); transition: transform 0.09s linear, opacity 0.3s; }
+.live-orb .aurora-core { transition: transform 0.12s linear, filter 0.4s, opacity 0.4s; box-shadow: inset 0 -12px 28px rgb(0 0 0 / 0.2), inset 0 6px 16px rgb(255 255 255 / 0.28); }
+.live-ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--orb-a); opacity: 0; pointer-events: none; }
+.live-view[data-state='listening'] .live-ring { animation: live-ripple 2.4s ease-out infinite; }
+.live-view[data-state='thinking'] .live-orb .aurora-core { animation: orb-spin var(--orb-speed) linear infinite, breathe 1.6s ease-in-out infinite; }
+.live-view[data-state='muted'] .live-orb .aurora-core { filter: grayscale(0.8); opacity: 0.6; }
+.live-view[data-state='muted'] .live-orb .aurora-glow { opacity: 0.15; }
+.live-state { position: relative; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.live-hint { color: var(--text-2); font-size: 14.5px; min-height: 1.5em; }
+
+.live-captions { width: min(680px, 100%); min-height: 96px; margin: 8px 0 20px; text-align: center; }
+.cap { margin: 0; overflow-wrap: anywhere; transition: opacity 0.25s; }
+.cap:empty { display: none; }
+.cap-user { color: var(--text-2); font-size: 14.5px; }
+.cap-user::before { content: 'You: '; color: var(--text-3); font-weight: 550; }
+.cap-agent { margin-top: 8px; font-size: 17px; line-height: 1.5; letter-spacing: -0.01em; }
+
+.live-controls { display: flex; align-items: center; gap: 22px; }
+.live-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 56px; height: 56px; padding: 0; border-radius: 50%;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm); transition: background 0.15s, color 0.15s, transform 0.15s;
+}
+.live-btn:hover { background: var(--surface-3); }
+.live-btn:active { transform: scale(0.95); }
+.live-btn .icon { width: 22px; height: 22px; }
+.live-btn[aria-pressed='true'] { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent-border); }
+.live-btn.mute-btn[aria-pressed='true'] { color: var(--on-accent); background: var(--bad-solid); border-color: transparent; }
+.live-end { width: 64px; height: 64px; color: #fff; background: var(--bad-solid); border-color: transparent; }
+.live-end:hover { background: color-mix(in srgb, var(--bad-solid) 88%, #000); }
+.live-end .icon { width: 26px; height: 26px; fill: currentColor; stroke-width: 1.2; }
+.live-foot { margin-top: 18px; color: var(--text-3); font-size: 12.5px; text-align: center; }
+
+@media (max-width: 600px) {
+  .live-orb { margin-bottom: 24px; }
+  .live-controls { gap: 18px; }
+  .live-foot { display: none; }
+  .btn-live span { display: none; }
+  .composer .btn-live { padding: 0 10px; }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
    Playground
    ══════════════════════════════════════════════════════════════════════════ */
 
@@ -824,6 +906,19 @@ input[type='date']::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: p
 }
 .composer textarea:focus { box-shadow: none; }
 .composer .btn { height: 36px; border-radius: 11px; padding: 0 14px; }
+.btn-live { color: var(--text-2); }
+.btn-live .icon { color: var(--accent); }
+.btn-live:hover { color: var(--text); }
+.btn-live.on { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent-border); }
+.btn-live.on .icon { animation: eq 0.7s ease-in-out infinite alternate; transform-origin: center; }
+
+/* Live call controls in the dock */
+.dock-actions { display: flex; gap: 2px; margin: 0 -6px 0 -4px; }
+.mute-btn .icon-off { display: none; }
+.mute-btn[aria-pressed='true'] .icon-on { display: none; }
+.mute-btn[aria-pressed='true'] .icon-off { display: block; }
+.icon-btn.mute-btn[aria-pressed='true'] { color: var(--bad); background: var(--bad-soft); }
+.voice-dock[data-state='muted'] { --orb-a: #8b8f99; --orb-b: #a3a7b0; --orb-c: #6f7480; --orb-speed: 12s; }
 
 /* Inspector */
 .kv-hero { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
@@ -1068,6 +1163,8 @@ dialog[open]::backdrop { animation: fade-in 0.2s; }
 @keyframes pulse-dot { 0%, 100% { transform: scale(0.6); opacity: 0.5; } 50% { transform: scale(1); opacity: 1; } }
 @keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @keyframes ripple-tight { 0% { transform: scale(1); opacity: 0.6; } 100% { transform: scale(1.4); opacity: 0; } }
+@keyframes live-ripple { 0% { transform: scale(1); opacity: 0.45; } 100% { transform: scale(1.35); opacity: 0; } }
+@keyframes breathe { 0%, 100% { scale: 1; } 50% { scale: 0.94; } }
 @keyframes wave { 0%, 100% { transform: scaleY(0.15); } 50% { transform: scaleY(0.55); } }
 @keyframes eq { from { transform: scaleY(0.5); } to { transform: scaleY(1.1); } }
 @keyframes beacon {

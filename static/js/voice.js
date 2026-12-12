@@ -4,10 +4,12 @@
  * Speaker      – gapless playback: every sentence is decoded and scheduled on
  *                one Web Audio timeline, so there is no click or pause between
  *                sentences, and playback can be stopped instantly (barge-in).
- * Microphone   – one open stream, a level meter, and MediaRecorder recordings.
- * HandsFree    – speech detection on top of the microphone: an utterance is
- *                sent after a short silence, and listening resumes on its own.
- *                Speaking while the agent talks interrupts it.
+ * Microphone   – one open stream, a level meter, and MediaRecorder recordings
+ *                (push to talk).
+ * LiveCapture  – Live mode: the microphone as a stream of 16 kHz PCM frames.
+ *                The server listens to the stream and decides when the caller
+ *                has finished speaking (voice_agent/turn_detection.py), so the
+ *                browser never has to guess from loudness.
  */
 
 function base64ToArrayBuffer(base64) {
@@ -110,7 +112,6 @@ export class Microphone {
     this.analyser = null;
     this.samples = null;
     this.recorder = null;
-    this.chunks = [];
     this.startedAt = 0;
   }
 
@@ -140,10 +141,14 @@ export class Microphone {
 
   record() {
     const mimeType = MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) || '';
-    this.recorder = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined);
-    this.chunks = [];
-    this.recorder.addEventListener('dataavailable', (event) => { if (event.data.size) this.chunks.push(event.data); });
-    this.recorder.start(250);
+    const recorder = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined);
+    // Each recording keeps its own chunks: a new recording started while the
+    // last one is still finalising must not mix into it.
+    const chunks = [];
+    recorder.chunks = chunks;
+    recorder.addEventListener('dataavailable', (event) => { if (event.data.size) chunks.push(event.data); });
+    recorder.start(250);
+    this.recorder = recorder;
     this.startedAt = performance.now();
   }
 
@@ -156,7 +161,8 @@ export class Microphone {
     return new Promise((resolve) => {
       recorder.addEventListener('stop', () => {
         const mimeType = (recorder.mimeType || 'audio/webm').split(';')[0];
-        resolve(this.chunks.length ? { blob: new Blob(this.chunks, { type: mimeType }), mimeType, durationMs } : null);
+        const { chunks } = recorder;
+        resolve(chunks.length ? { blob: new Blob(chunks, { type: mimeType }), mimeType, durationMs } : null);
       }, { once: true });
       recorder.stop();
     });
@@ -178,89 +184,68 @@ export class Microphone {
   }
 }
 
-/** Silence that ends an utterance. Shorter replies sooner; too short cuts people off mid-pause. */
-const END_OF_SPEECH_MS = 600;
-
 /**
- * Hands-free conversation: listens continuously, detects the start and end of
- * each utterance, and hands finished recordings to ``onUtterance``.
+ * Live mode capture. ``start(onFrame)`` opens the microphone and calls
+ * ``onFrame`` with an ArrayBuffer of 512 16-bit samples at 16 kHz (32 ms)
+ * for as long as it runs. Echo cancellation stays on so the agent's own voice,
+ * played through the speakers, is removed before it reaches the server.
  */
-export class HandsFree {
-  constructor(mic, speaker, { onUtterance, onState, onBargeIn, bargeIn = () => true }) {
-    this.mic = mic;
-    this.speaker = speaker;
-    this.onUtterance = onUtterance;
-    this.onState = onState;
-    this.onBargeIn = onBargeIn;
-    this.bargeIn = bargeIn;
-    this.timer = null;
-    this.reset();
+export class LiveCapture {
+  constructor() {
+    this.stream = null;
+    this.ctx = null;
+    this.node = null;
+    this.analyser = null;
+    this.samples = null;
+    this.muted = false;
   }
 
-  reset() {
-    this.noiseFloor = 0.01;
-    this.above = 0;
-    this.below = 0;
-    this.inSpeech = false;
-    this.speechStarted = 0;
+  static supported() {
+    return Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioWorkletNode);
   }
 
-  get active() { return this.timer !== null; }
+  get active() { return Boolean(this.stream); }
 
-  async start() {
-    await this.mic.start();
-    this.reset();
-    this.mic.record();
-    this.onState('listening');
-    this.timer = setInterval(() => this.tick(), 50);
+  async start(onFrame) {
+    if (this.stream) return;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+    try {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Context({ latencyHint: 'interactive' });
+      await ctx.audioWorklet.addModule('/static/js/live-capture.worklet.js');
+      const source = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, 'live-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      node.port.onmessage = (event) => { if (!this.muted) onFrame(event.data); };
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      source.connect(node);
+      node.connect(ctx.destination);    // outputs silence; keeps the node running in every browser
+      if (ctx.state === 'suspended') await ctx.resume();
+      Object.assign(this, { stream, ctx, node, analyser, samples: new Float32Array(analyser.fftSize) });
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
+  }
+
+  /** Muting stops the track itself, so the browser's mic indicator shows it too. */
+  setMuted(muted) {
+    this.muted = muted;
+    if (this.stream) this.stream.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+  }
+
+  level() {
+    return this.analyser && !this.muted ? rms(this.analyser, this.samples) : 0;
   }
 
   stop() {
-    clearInterval(this.timer);
-    this.timer = null;
-    this.mic.discard();
-    this.onState('idle');
-  }
-
-  tick() {
-    const level = this.mic.level();
-    const agentTalking = this.speaker.speaking;
-    if (!this.inSpeech) this.noiseFloor = this.noiseFloor * 0.97 + Math.min(level, 0.05) * 0.03;
-    // Speaking over the agent needs a clearly louder voice than its echo.
-    const threshold = agentTalking ? Math.max(this.noiseFloor * 5, 0.06) : Math.max(this.noiseFloor * 3, 0.018);
-    const now = performance.now();
-
-    if (!this.inSpeech) {
-      this.above = level > threshold ? this.above + 50 : 0;
-      if (this.above >= (agentTalking ? 250 : 150)) {
-        if (agentTalking && !this.bargeIn()) { this.above = 0; return; }
-        this.inSpeech = true;
-        this.below = 0;
-        this.speechStarted = now;
-        if (agentTalking) this.onBargeIn();
-        this.onState('hearing');
-        return;
-      }
-      // Keep idle recordings short so uploads never carry long silences.
-      if (now - this.mic.startedAt > 8000) {
-        this.mic.discard();
-        this.mic.record();
-      }
-      return;
-    }
-
-    this.below = level < threshold * 0.8 ? this.below + 50 : 0;
-    const spoken = now - this.speechStarted;
-    if ((this.below >= END_OF_SPEECH_MS && spoken >= 350) || spoken > 30000) this.finishUtterance();
-  }
-
-  async finishUtterance() {
-    this.inSpeech = false;
-    this.above = 0;
-    const clip = await this.mic.finish();
-    if (this.active) this.mic.record();
-    if (clip && clip.durationMs > 400) this.onUtterance(clip);
-    else if (this.active) this.onState('listening');
+    if (this.node) this.node.port.onmessage = null;
+    if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
+    if (this.ctx) this.ctx.close().catch(() => {});
+    Object.assign(this, { stream: null, ctx: null, node: null, analyser: null, samples: null, muted: false });
   }
 }
 

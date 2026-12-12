@@ -30,6 +30,7 @@ from voice_agent.sarvam_client import ProviderError
 from voice_agent.server import security
 from voice_agent.server.deps import AgentUnavailableError, Services
 from voice_agent.server.routes import booking, calls, chat, evaluation, health, knowledge, ops, voice_ws
+from voice_agent.turn_detection import vad_status
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ _MAX_BODY_BYTES = config.MAX_PDF_BYTES + 1024 * 1024
 async def _lifespan(app: FastAPI):
     services: Services = app.state.services
     await asyncio.to_thread(lambda: services.vector_store)       # loads the embedding model
+    await asyncio.to_thread(vad_status, config.VAD_BACKEND)     # loads the live-mode speech detector
     try:
         stats = await asyncio.to_thread(store.booking_stats)
         logger.info("Booking database ready: %d bookings, %d upcoming", stats["total"], stats["upcoming"])

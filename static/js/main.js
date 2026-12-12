@@ -11,7 +11,7 @@ import {
   relativeTime, setContent, setToken, show, skeleton, storage, toast,
 } from './dom.js';
 import { barChart, lineChart, sparkline } from './charts.js';
-import { HandsFree, Microphone, Speaker, blobToBase64 } from './voice.js';
+import { LiveCapture, Microphone, Speaker, blobToBase64 } from './voice.js';
 
 const state = {
   view: 'overview',
@@ -27,18 +27,29 @@ const state = {
   ws: null,
   wsRetryMs: 1000,
   wsTimer: null,
-  voiceMode: storage.get(localStorage, 'voiceMode') || 'handsfree',
+  voiceMode: storage.get(localStorage, 'voiceMode') === 'ptt' ? 'ptt' : 'live',
+  pauseMs: [500, 700, 1200].includes(Number(storage.get(localStorage, 'pauseMs'))) ? Number(storage.get(localStorage, 'pauseMs')) : 700,
   voiceState: 'idle',
   discardAudio: false,
   streamingEl: null,
   streamingText: '',
   spokenEl: null,
+  turnUserEl: null,
   lastTraceRows: [],
 };
 
 const speaker = new Speaker();
 const mic = new Microphone();
-let handsFree = null;
+// Live mode: the microphone streams to the server, which decides when the caller has finished.
+const live = {
+  capture: new LiveCapture(),
+  active: false,
+  muted: false,
+  startedAt: 0,
+  clock: 0,
+  vad: '',
+  captions: storage.get(localStorage, 'liveCaptions') !== 'off',
+};
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Navigation, theme, settings
@@ -177,6 +188,9 @@ function renderSystemStatus(health) {
   rows.push(model.status === 'api_key_missing'
     ? statusRow('Speech', 'Set SARVAM_API_KEY to enable voice', 'Not configured', 'warn')
     : statusRow('Speech', `${model.stt_model || 'speech-to-text'} · ${model.tts_model || 'text-to-speech'}`, 'Ready', 'good'));
+  const turns = health.turn_detection || {};
+  if (turns.backend === 'silero') rows.push(statusRow('Turn detection', 'Silero VAD on the server, for Live mode', 'Ready', 'good'));
+  else if (turns.backend) rows.push(statusRow('Turn detection', `Loudness fallback${turns.reason ? `: ${turns.reason}` : ''}`, 'Fallback', 'warn'));
   if (kb.available === false) rows.push(statusRow('Knowledge base', kb.error || 'The embedding model could not be loaded', 'Unavailable', 'bad'));
   else if (!kb.total_chunks) rows.push(statusRow('Knowledge base', 'No documents indexed yet', 'Empty', 'warn'));
   else rows.push(statusRow('Knowledge base', `${plural(kb.total_chunks, 'passage')} · ${kb.retrieval || 'hybrid'} search`, 'Ready', 'good'));
@@ -312,7 +326,15 @@ function connectWebSocket() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(`${protocol}//${location.host}/ws/voice`);
   state.ws = socket;
-  socket.addEventListener('open', () => { state.wsRetryMs = 1000; show($('live-chip'), true); socket.send(JSON.stringify({ type: 'ping' })); });
+  socket.addEventListener('open', () => {
+    state.wsRetryMs = 1000;
+    show($('live-chip'), true);
+    socket.send(JSON.stringify({ type: 'ping' }));
+    if (live.active && !live.muted) {
+      socket.send(JSON.stringify({ type: 'live_start', ...liveSettings() }));
+      socket.send(JSON.stringify({ type: 'playback', playing: speaker.speaking }));
+    }
+  });
   socket.addEventListener('message', (event) => {
     let message;
     try { message = JSON.parse(event.data); } catch (_) { return; }
@@ -336,18 +358,21 @@ function handleSocketMessage(message) {
       setVoiceState('thinking');
       break;
     case 'transcript':
-      addMessage('user', message.text);
+      state.turnUserEl = addMessage('user', message.text);
+      setCaption('user', message.text);
+      setCaption('agent', '');
       setVoiceState('thinking');
       break;
     case 'noise':
       finishTurn();
-      if (!handsFree?.active) toast(message.message || 'That was hard to make out. Please try again.');
+      if (!live.active) toast(message.message || 'That was hard to make out. Please try again.');
       break;
     case 'text_chunk':
       if (state.discardAudio) break;
       state.streamingText += message.text || '';
       if (!state.streamingEl) state.streamingEl = addMessage('assistant', state.streamingText, { streaming: true });
       else state.streamingEl.querySelector('.msg-text').textContent = state.streamingText;
+      setCaption('agent', state.streamingText);
       followTranscript();
       break;
     case 'audio_chunk':
@@ -356,6 +381,7 @@ function handleSocketMessage(message) {
     case 'done': {
       const node = state.streamingEl || addMessage('assistant', message.answer);
       finalizeAnswer(node, message);
+      setCaption('agent', message.answer || '');
       state.spokenEl = node;
       finishTurn();
       renderTurn(message, 'Voice');
@@ -371,17 +397,55 @@ function handleSocketMessage(message) {
       finishTurn();
       toast(message.message || 'Something went wrong.', 'bad');
       break;
+    case 'live_ready':
+      live.vad = message.vad || '';
+      renderLiveFoot();
+      break;
+    case 'speech_started':
+      onSpeechStarted(message);
+      break;
+    case 'speech_stopped':
+      setVoiceState('thinking');
+      break;
+    case 'speech_discarded':
+      if (!speaker.speaking && !state.streamingEl) setVoiceState(restingState());
+      break;
     default:
       break;
   }
+}
+
+/** The caller started talking (live mode). */
+function onSpeechStarted({ interrupted, merged }) {
+  if (merged) {
+    // They carried on after a pause: the half question and its unfinished
+    // reply give way to the whole question, which is on its way.
+    state.turnUserEl?.remove();
+    state.streamingEl?.remove();
+    state.turnUserEl = null;
+    state.streamingEl = null;
+    state.streamingText = '';
+    setCaption('agent', '');
+  } else if (interrupted) {
+    const cut = state.streamingEl || (speaker.speaking ? state.spokenEl : null);
+    cut?.classList.add('interrupted');
+    state.streamingEl?.classList.remove('streaming');
+    state.streamingEl = null;
+    state.streamingText = '';
+  }
+  state.discardAudio = true;          // audio of the replaced reply may still be on the wire
+  speaker.stop();
+  $('send-btn').disabled = false;
+  setVoiceState('hearing');
 }
 
 function finishTurn() {
   state.streamingEl?.classList.remove('streaming');
   state.streamingEl = null;
   state.streamingText = '';
+  state.turnUserEl = null;
   $('send-btn').disabled = false;
-  if (!speaker.speaking) setVoiceState(handsFree?.active ? 'listening' : 'idle');
+  if (!speaker.speaking) setVoiceState(restingState());
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -500,31 +564,44 @@ function autoGrow(textarea) {
 
 const VOICE_TEXT = {
   idle: ['Tap to talk', null],
-  listening: ['Listening…', 'Go ahead, I reply when you pause.'],
-  hearing: ['Hearing you…', 'Pause to send.'],
+  listening: ['Listening', 'Go ahead. I reply when you pause.'],
+  hearing: ['Hearing you…', 'Pause when you are done.'],
   recording: ['Recording…', 'Tap again, or release Space, to send.'],
   thinking: ['Thinking…', 'Searching your documents.'],
-  speaking: ['Speaking…', 'Start talking to interrupt.'],
+  speaking: ['Speaking', 'Start talking to interrupt.'],
+  muted: ['Muted', 'Unmute to keep talking.'],
 };
+
+/** What the voice UI shows when nothing is happening. */
+function restingState() {
+  if (!live.active) return 'idle';
+  return live.muted ? 'muted' : 'listening';
+}
 
 function setVoiceState(next) {
   state.voiceState = next;
   const dock = $('voice-dock');
   dock.dataset.state = next;
-  const live = handsFree?.active || mic.recording;
-  const [title, hint] = VOICE_TEXT[next] || VOICE_TEXT.idle;
+  const active = live.active || mic.recording;
+  let [title, hint] = VOICE_TEXT[next] || VOICE_TEXT.idle;
+  if (next === 'speaking' && live.active && !$('barge-in').checked) hint = 'Wait for the answer, then talk.';
   $('dock-state').textContent = title;
-  $('dock-hint').textContent = hint || (state.voiceMode === 'handsfree'
-    ? 'Hands-free: just speak, the agent replies when you pause.'
+  $('dock-hint').textContent = hint || (state.voiceMode === 'live'
+    ? 'Live: just talk. The agent replies when you pause.'
     : 'Tap the orb or hold Space to talk.');
-  $('orb-btn').setAttribute('aria-pressed', String(Boolean(live)));
-  $('orb-btn').setAttribute('aria-label', live ? 'Stop talking' : 'Start talking');
-  $('orb-btn').classList.toggle('live', Boolean(live));
+  $('orb-btn').setAttribute('aria-pressed', String(Boolean(active)));
+  $('orb-btn').setAttribute('aria-label', live.active ? 'End live call' : active ? 'Stop talking' : 'Start talking');
+  $('orb-btn').classList.toggle('live', Boolean(active));
+  const view = $('live-view');
+  view.dataset.state = next;
+  $('live-state').textContent = title;
+  $('live-hint').textContent = hint || '';
 }
 
 speaker.onchange = (speaking) => {
+  if (live.active) send({ type: 'playback', playing: speaking });
   if (speaking) { setVoiceState('speaking'); startMeter(); }
-  else if (!state.streamingEl) setVoiceState(handsFree?.active ? 'listening' : 'idle');
+  else if (!state.streamingEl) setVoiceState(restingState());
 };
 
 /** Stop the agent mid-answer: silence playback and cancel the server turn. */
@@ -552,27 +629,21 @@ async function sendClip(clip) {
   });
 }
 
+function micError(error) {
+  const blocked = error && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
+  toast(blocked ? 'Microphone access is blocked. Allow it in your browser settings.' : 'The microphone could not be started.', 'bad');
+}
+
 async function ensureMic() {
   if (!Microphone.supported()) { toast('This browser cannot record audio. Type your message instead.', 'bad'); return false; }
-  try { await mic.start(); return true; } catch (_) {
-    toast('Microphone access is blocked. Allow it in your browser settings.', 'bad');
-    return false;
-  }
+  try { await mic.start(); return true; } catch (error) { micError(error); return false; }
 }
 
 async function toggleVoice() {
   speaker.unlock();
-  if (state.voiceMode === 'handsfree') {
-    if (handsFree?.active) { stopVoice(); return; }
-    if (!(await ensureMic())) return;
-    handsFree = new HandsFree(mic, speaker, {
-      onUtterance: (clip) => { interrupt(); sendClip(clip); },
-      onState: (next) => { if (next !== 'listening' || !speaker.speaking) setVoiceState(next); },
-      onBargeIn: () => interrupt(),
-      bargeIn: () => $('barge-in').checked,
-    });
-    await handsFree.start();
-    startMeter();
+  if (state.voiceMode === 'live') {
+    if (live.active) endLive();
+    else await startLive();
     return;
   }
   if (mic.recording) { await stopPushToTalk(); return; }
@@ -595,11 +666,140 @@ async function stopPushToTalk() {
 }
 
 function stopVoice() {
-  handsFree?.stop();
-  handsFree = null;
+  endLive();
   if (mic.recording) mic.discard();
   mic.stop();
   setVoiceState(speaker.speaking ? 'speaking' : 'idle');
+}
+
+// ── Live mode ────────────────────────────────────────────────────────────────
+
+function liveSettings() {
+  return { language: $('language-select').value, barge_in: $('barge-in').checked, end_of_turn_ms: state.pauseMs };
+}
+
+async function startLive({ full = false } = {}) {
+  speaker.unlock();
+  if (live.active) { if (full) openLiveView(); return; }
+  if (!LiveCapture.supported()) {
+    toast('This browser cannot stream audio. Use push to talk or type instead.', 'bad');
+    return;
+  }
+  if (state.voiceMode !== 'live') setVoiceMode('live');
+  if (mic.recording) mic.discard();
+  mic.stop();
+  live.active = true;
+  live.muted = false;
+  try {
+    await live.capture.start((frame) => { if (socketReady()) state.ws.send(frame); });
+  } catch (error) {
+    live.active = false;
+    micError(error);
+    renderLiveControls();
+    return;
+  }
+  if (!live.active) { live.capture.stop(); return; }      // ended while the microphone was opening
+  live.startedAt = performance.now();
+  send({ type: 'live_start', ...liveSettings() });
+  send({ type: 'playback', playing: speaker.speaking });
+  clearInterval(live.clock);
+  live.clock = setInterval(renderLiveClock, 1000);
+  renderLiveClock();
+  setCaption('user', '');
+  setCaption('agent', '');
+  setVoiceState(speaker.speaking ? 'speaking' : 'listening');
+  renderLiveControls();
+  startMeter();
+  if (full) openLiveView();
+}
+
+/** Hang up: stop listening, stop the agent, close the full-screen view. */
+function endLive() {
+  if (!live.active) return;
+  live.active = false;
+  live.capture.stop();
+  clearInterval(live.clock);
+  send({ type: 'live_stop' });
+  interrupt();
+  closeLiveView();
+  setVoiceState(restingState());
+  renderLiveControls();
+}
+
+function toggleMute() {
+  if (!live.active) return;
+  live.muted = !live.muted;
+  live.capture.setMuted(live.muted);
+  // Stopping drops anything half-heard; starting again listens afresh.
+  send(live.muted ? { type: 'live_stop' } : { type: 'live_start', ...liveSettings() });
+  if (!live.muted) send({ type: 'playback', playing: speaker.speaking });
+  if (!speaker.speaking && !state.streamingEl && state.voiceState !== 'thinking') setVoiceState(restingState());
+  renderLiveControls();
+}
+
+function sendLiveConfig() {
+  if (live.active && !live.muted) send({ type: 'live_config', ...liveSettings() });
+}
+
+function setPause(ms) {
+  state.pauseMs = ms;
+  storage.set(localStorage, 'pauseMs', String(ms));
+  document.querySelectorAll('[data-action="pause"]').forEach((button) => {
+    const active = Number(button.dataset.ms) === ms;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-checked', String(active));
+  });
+  sendLiveConfig();
+  renderLiveFoot();
+}
+
+function openLiveView() {
+  const view = $('live-view');
+  if (!view.open) view.showModal();
+  renderLiveControls();
+  startMeter();
+}
+
+function closeLiveView() {
+  const view = $('live-view');
+  if (view.open) view.close();
+}
+
+function renderLiveControls() {
+  show($('dock-actions'), live.active);
+  for (const button of document.querySelectorAll('[data-action="live-mute"]')) {
+    button.setAttribute('aria-pressed', String(live.muted));
+    button.setAttribute('aria-label', live.muted ? 'Unmute microphone' : 'Mute microphone');
+    button.title = live.muted ? 'Unmute (M)' : 'Mute (M)';
+  }
+  const captions = $('live-captions-btn');
+  captions.setAttribute('aria-pressed', String(live.captions));
+  $('live-captions').hidden = !live.captions;
+  $('live-open-btn').classList.toggle('on', live.active);
+  $('live-open-btn').setAttribute('aria-label', live.active ? 'Open the live call' : 'Start a live call');
+}
+
+function renderLiveClock() {
+  const seconds = live.active ? Math.floor((performance.now() - live.startedAt) / 1000) : 0;
+  $('live-timer').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function renderLiveFoot() {
+  const detector = live.vad === 'silero' ? 'Silero VAD' : live.vad === 'energy' ? 'Loudness detector' : 'Turn detection';
+  $('live-foot').textContent = `${detector} · replies after a ${(state.pauseMs / 1000).toFixed(1)} s pause · M mutes · Esc minimises`;
+}
+
+function toggleCaptions() {
+  live.captions = !live.captions;
+  storage.set(localStorage, 'liveCaptions', live.captions ? '' : 'off');
+  renderLiveControls();
+}
+
+const CAPTION_CHARS = 220;
+function setCaption(who, text) {
+  const node = $(who === 'user' ? 'cap-user' : 'cap-agent');
+  const clean = String(text || '').trim();
+  node.textContent = clean.length > CAPTION_CHARS ? `…${clean.slice(-CAPTION_CHARS).replace(/^\S*\s/, '')}` : clean;
 }
 
 const METER_BARS = 20;
@@ -608,8 +808,13 @@ function startMeter() {
   cancelAnimationFrame(meterFrame);
   const bars = $('meter').children;
   const glow = $('orb-glow');
+  const bigGlow = $('live-glow');
+  const bigCore = $('live-core');
   const draw = () => {
-    const level = speaker.speaking ? speaker.level() : mic.open ? mic.level() : 0;
+    let level = 0;
+    if (speaker.speaking) level = speaker.level();
+    else if (live.active) level = live.capture.level();
+    else if (mic.open) level = mic.level();
     const scaled = Math.min(level * 9, 1);
     glow.style.transform = `scale(${1 + scaled * 0.55})`;
     glow.style.opacity = String(0.25 + scaled * 0.6);
@@ -617,10 +822,14 @@ function startMeter() {
       const shape = Math.sin((i / bars.length) * Math.PI);
       bars[i].style.transform = `scaleY(${0.15 + scaled * shape * (0.6 + Math.random() * 0.4)})`;
     }
-    if (mic.open || speaker.speaking) meterFrame = requestAnimationFrame(draw);
+    if ($('live-view').open) {
+      bigGlow.style.transform = `scale(${1 + scaled * 0.22})`;
+      bigGlow.style.opacity = String(0.4 + scaled * 0.35);
+      bigCore.style.transform = `scale(${1 + scaled * 0.06})`;
+    }
+    if (live.active || mic.open || speaker.speaking) meterFrame = requestAnimationFrame(draw);
     else {
-      glow.style.transform = '';
-      glow.style.opacity = '';
+      for (const node of [glow, bigGlow, bigCore]) { node.style.transform = ''; node.style.opacity = ''; }
       for (const bar of bars) bar.style.transform = '';
     }
   };
@@ -628,15 +837,15 @@ function startMeter() {
 }
 
 function setVoiceMode(mode) {
-  stopVoice();
-  state.voiceMode = mode;
-  storage.set(localStorage, 'voiceMode', mode);
+  if (mode !== state.voiceMode || mode === 'ptt') stopVoice();
+  state.voiceMode = mode === 'ptt' ? 'ptt' : 'live';
+  storage.set(localStorage, 'voiceMode', state.voiceMode);
   document.querySelectorAll('[data-action="voice-mode"]').forEach((button) => {
-    const active = button.dataset.mode === mode;
+    const active = button.dataset.mode === state.voiceMode;
     button.classList.toggle('active', active);
     button.setAttribute('aria-checked', String(active));
   });
-  setVoiceState('idle');
+  setVoiceState(restingState());
 }
 
 // ── Turn inspector ───────────────────────────────────────────────────────────
@@ -1229,6 +1438,7 @@ async function generateDataset(button) {
 
 const COMMANDS = [
   ...Object.keys(VIEWS).map((view) => ({ label: `Go to ${$(`view-${view}`).dataset.title}`, hint: 'Page', run: () => { location.hash = view; } })),
+  { label: 'Start a live call', hint: 'Voice', run: () => { location.hash = 'playground'; startLive({ full: true }); } },
   { label: 'Start or stop talking', hint: 'Voice', run: () => { location.hash = 'playground'; toggleVoice(); } },
   { label: 'Run retrieval evaluation', hint: 'Evaluation', run: async () => { location.hash = 'evaluation'; state.evalSuite = 'retrieval'; await runEvaluation(new Event('submit')); } },
   { label: 'Switch theme', hint: 'Appearance', run: () => cycleTheme() },
@@ -1280,6 +1490,13 @@ const ACTIONS = {
   'open-palette': () => openPalette(),
   'toggle-voice': () => toggleVoice(),
   'voice-mode': (t) => setVoiceMode(t.dataset.mode),
+  'live-open': () => startLive({ full: true }),
+  'live-expand': () => openLiveView(),
+  'live-minimize': () => closeLiveView(),
+  'live-end': () => endLive(),
+  'live-mute': () => toggleMute(),
+  'live-captions': () => toggleCaptions(),
+  'pause': (t) => setPause(Number(t.dataset.ms)),
   'clear-conversation': () => clearConversation(),
   'jump-latest': () => { stickToBottom = true; followTranscript(); show($('jump-latest'), false); },
   'suggest': (t) => sendText(t.textContent.trim()),
@@ -1313,6 +1530,11 @@ function wireEvents() {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openPalette(); return; }
     const row = event.target.closest?.('tr[data-action="open-trace"]');
     if (row && event.key === 'Enter') { openTrace(row.dataset.id); return; }
+    if ($('live-view').open && !event.ctrlKey && !event.metaKey && !event.altKey && !isTyping(event.target)) {
+      const key = event.key.toLowerCase();
+      if (key === 'm') { event.preventDefault(); toggleMute(); return; }
+      if (key === 'c') { event.preventDefault(); toggleCaptions(); return; }
+    }
     // Hold Space to talk (push-to-talk), when not typing.
     if (event.code === 'Space' && !event.repeat && state.view === 'playground' && state.voiceMode === 'ptt' && !isTyping(event.target)) {
       event.preventDefault();
@@ -1333,6 +1555,11 @@ function wireEvents() {
     stickToBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 60;
     if (stickToBottom) show($('jump-latest'), false);
   }, { passive: true });
+
+  $('language-select').addEventListener('change', sendLiveConfig);
+  $('barge-in').addEventListener('change', sendLiveConfig);
+  // Esc or minimise closes the full-screen view; the call carries on in the dock.
+  $('live-view').addEventListener('close', () => renderLiveControls());
 
   $('admin-token-form').addEventListener('submit', saveToken);
   $('chat-form').addEventListener('submit', submitChat);
@@ -1385,7 +1612,9 @@ function boot() {
   else $('palette-kbd').textContent = '⌘K';
   setContent($('meter'), Array.from({ length: METER_BARS }, () => el('i')));
   wireEvents();
-  setVoiceMode(state.voiceMode === 'ptt' ? 'ptt' : 'handsfree');
+  setVoiceMode(state.voiceMode);
+  setPause(state.pauseMs);
+  renderLiveControls();
   initBookingDate();
   connectWebSocket();
   showView(location.hash.slice(1) || 'overview');

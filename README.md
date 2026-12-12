@@ -31,7 +31,7 @@ A voice agent that answers and places phone calls, answers questions from your o
                                     booking and call log, used as LLM tools)
 ```
 
-**Latency.** The model's answer is streamed and cut into speakable pieces as it arrives. Each piece goes to text-to-speech while the model is still writing. The first piece may end at a clause (a comma or semicolon) once it is 40 characters long, so the caller starts hearing the reply before the first sentence is finished (`FIRST_CHUNK_MIN_CHARS`). In the browser's hands-free mode, a 600 ms pause ends your turn; on the phone, the speech-to-text service decides.
+**Latency.** The model's answer is streamed and cut into speakable pieces as it arrives. Each piece goes to text-to-speech while the model is still writing. The first piece may end at a clause (a comma or semicolon) once it is 40 characters long, so the caller starts hearing the reply before the first sentence is finished (`FIRST_CHUNK_MIN_CHARS`). In the browser's Live mode, a 0.7 s pause ends your turn (adjustable; see [Live mode](#live-mode)); on the phone, the speech-to-text service decides.
 
 Our own code adds about 5 ms per turn (p50; 10 ms p95, 13 ms worst): knowledge search plus the pipeline, measured with the real embedding model and instant stand-in services over the 63 golden questions. The rest is the speech and model services. To measure them with your keys:
 
@@ -41,7 +41,7 @@ python scripts/latency_probe.py
 
 It speaks five questions, runs each through the full pipeline, and prints speech-to-text, search, model first token, text-to-speech and time to first audio at p50 and p95. In production, the Monitoring page shows the same numbers for every real call. The Playground's inspector shows them for each turn.
 
-**Interruptions.** In hands-free mode the console listens continuously, sends what you said when you pause, and stops the agent mid-sentence if you start talking (barge-in): playback stops at once and the server cancels the rest of that answer.
+**Interruptions.** In Live mode the console listens continuously, sends what you said when you pause, and stops the agent mid-sentence if you start talking (barge-in): playback stops at once and the server cancels the rest of that answer.
 
 **Reliability.** The LLM providers form a fallback chain. A provider that fails with a lasting error (bad key, exhausted quota, unknown model) is benched for a while by a circuit breaker, so later turns skip it instead of waiting for it to fail again; a provider that stalls mid-answer is abandoned for the next one.
 
@@ -106,7 +106,7 @@ If the server finds an index built with a different embedding model, it says so 
 | Page | What it is for |
 |---|---|
 | **Overview** | Conversations and latency over the last 24 hours, latest answer quality score, next appointments and the status of every component. |
-| **Playground** | Talk (hands-free or push-to-talk, hold <kbd>Space</kbd>) or type to the agent. Each answer shows its sources; the inspector shows where the time went, the model used, cost, and the exact passages retrieved. Rate answers with 👍 / 👎. |
+| **Playground** | Talk ([Live mode](#live-mode), or push-to-talk: hold <kbd>Space</kbd>) or type to the agent. Each answer shows its sources; the inspector shows where the time went, the model used, cost, and the exact passages retrieved. Rate answers with 👍 / 👎. |
 | **Knowledge base** | Add PDFs, web pages and text. *Try a search* shows exactly which passages the agent would read for a question. |
 | **Appointments**, **Calls** | Book, cancel and review appointments; place calls and read the call log. |
 | **Monitoring** | Time-to-first-audio p50/p95 against your budget, turns and errors over time, median time per stage, the fallback chain with benched providers, cost, caller ratings, and every turn with its full trace. Export poorly rated answers as draft test cases. |
@@ -119,6 +119,32 @@ If the server finds an index built with a different embedding model, it says so 
 - **Contrast:** every text/background pair meets WCAG AA (4.5:1) in both themes. [`scripts/generate_palette.py`](scripts/generate_palette.py) prints the tokens and the contrast report, and a test fails if `static/style.css` drifts from it or drops below AA.
 - **Charts:** a categorical palette validated for colour-blind separation. Headline numbers show the change against the previous period.
 - **Type:** Inter (with display optical sizes) and Geist Mono, both self-hosted under the OFL.
+
+## Live mode
+
+Live mode is a hands-free call with the agent in the browser. You talk and it answers when you stop, with no button to press between questions.
+
+- **Start:** the **Live** button next to Send opens a full-screen call. Tapping the orb starts the call inside the page instead.
+- **Keys:** <kbd>M</kbd> mutes, <kbd>C</kbd> shows or hides captions, and <kbd>Esc</kbd> shrinks the call back into the page without hanging up.
+
+```text
+ Browser                                  Server (/ws/voice)
+ mic ─► AudioWorklet ─► 16 kHz PCM ─────► Silero VAD scores each 32 ms frame (≈0.1 ms of CPU)
+        echo cancellation,                    │
+        noise suppression                     ▼
+                                          Turn detector
+                                            160 ms of speech  ─► speech_started   (agent stops talking)
+                                            0.7 s of silence  ─► speech_stopped   ─► STT → LLM → TTS
+                                            a cough or click  ─► speech_discarded (nothing is sent)
+```
+
+- **Only speech counts.** Silero VAD scores every 32 ms of audio. It is a 1.2 MB neural network under the MIT licence, run on ONNX Runtime, which the app already uses. A turn starts after 160 ms of speech and ends after the pause chosen under **Session** in the Playground (0.5, 0.7 or 1.2 s). Noises shorter than 200 ms are dropped. The 320 ms before speech began is kept, so the first syllable is never cut off.
+- **Pausing to think is fine.** Suppose you carry on talking within 2 s of a turn ending, before the agent has finished answering. That answer is cancelled, and both parts are answered as one question.
+- **Barge-in.** Talk over the agent and it stops at once. While it is speaking, the detector waits for clearer speech (256 ms), so its own voice coming back through your speakers does not cut it off. Headphones work best. Switch off *Interrupt the agent by speaking* to let it always finish.
+- **Nothing wasted.** Only the speech in each turn goes to speech-to-text, not the silence around it. The server refuses audio that arrives faster than real time.
+- **Fallback.** If the model cannot load, a loudness detector with an adaptive noise floor takes over (`VAD_BACKEND=energy` forces it). The status list on the Overview page shows which detector is running.
+
+The audio travels as binary WebSocket frames of 16-bit mono PCM. Every message type is listed at the top of [`voice_agent/server/routes/voice_ws.py`](voice_agent/server/routes/voice_ws.py). For push-to-talk, choose **Push to talk** in the Playground and hold <kbd>Space</kbd>.
 
 ## Retrieval
 
@@ -273,6 +299,8 @@ All settings are environment variables (see [`.env.example`](.env.example) for t
 | `TOP_K_RETRIEVAL`, `RELEVANCE_MARGIN` | Passages given to the model; how far below the best match a passage may score. | 3, 0.15 |
 | `ENABLE_RERANKER` | Cross-encoder re-ranking of the candidates. | `false` |
 | `FIRST_CHUNK_MIN_CHARS` | Start speaking at the first clause once it is this long (0 waits for full sentences). | 40 |
+| `VAD_BACKEND` | Live mode's speech detector: `auto` (Silero, falling back to loudness), `silero` or `energy`. | `auto` |
+| `LIVE_END_OF_TURN_MS`, `LIVE_MERGE_WINDOW_MS` | Live mode: the pause that ends a turn unless the console sets one (300–3000); how soon after a turn speech still joins it. | 700, 2000 |
 | `LLM_STALL_TIMEOUT_SEC`, `LLM_REASONING_EFFORT` | Abandon a provider that stops streaming; reasoning effort for gpt-oss / o-series models. | 8, `low` |
 | `TRACING_ENABLED`, `TRACE_STORE_TEXT`, `TRACE_RETENTION_DAYS` | Per-turn tracing for the Monitoring page. | on, on, 30 |
 
@@ -313,7 +341,7 @@ Interactive documentation is served at `/docs` in development.
 |---|---|---|
 | `GET /healthz` | Liveness probe; calls nothing external. | public |
 | `GET /health` | Component status for the console. | public |
-| `WS /ws/voice` | Voice and chat turns with conversation memory; `{"type": "cancel"}` stops the answer in progress. | public, rate limited |
+| `WS /ws/voice` | Voice and chat turns with conversation memory; `{"type": "cancel"}` stops the answer in progress. After `{"type": "live_start"}`, binary frames of 16 kHz PCM are turned into turns by the server ([Live mode](#live-mode)). | public, rate limited |
 | `POST /query` | One-off question against the knowledge base. | public, rate limited |
 | `GET /booking/slots?date=YYYY-MM-DD` | Open appointment times. | public |
 | `POST /booking/intent` | Natural-language booking in one request. | public, rate limited |
@@ -333,7 +361,7 @@ Admin requests carry the token as `X-Admin-Token: <token>` or `Authorization: Be
 
 - **Admin token** on all write and paid operations, compared in constant time. In production the server will not start without one of at least 24 characters.
 - **Rate limiting** per client address, with a tighter limit for endpoints that call paid providers (including WebSocket messages).
-- **Input limits** on every request body, upload and recording.
+- **Input limits** on every request body, upload and recording; Live mode audio is refused when it arrives faster than real time.
 - **URL ingestion** only fetches public http(s) hosts and re-checks every redirect, so it cannot be used to reach internal services.
 - **Content-Security-Policy** with no inline scripts or styles; the console renders all server data as text and makes no third-party requests.
 - **WebSocket origin check**, since browsers do not apply CORS to WebSockets.
@@ -356,7 +384,7 @@ pytest
 ruff check .
 ```
 
-The suite (390+ tests) runs offline in a few seconds: providers are replaced by fakes, the calendar by mock mode, and the clock is frozen. It covers the booking language understanding and dialog, the Cal.com client, the provider fallback chain and circuit breaker, the streaming voice pipeline and barge-in, chunking, keyword and hybrid retrieval, tracing, the evaluation metrics and judge parsing, URL-fetch protections, every API route including authentication and limits, the WebSocket protocol, and the phone agent's tools.
+The suite (450+ tests) runs offline in a few seconds: providers are replaced by fakes, the calendar by mock mode, and the clock is frozen. It covers the booking language understanding and dialog, the Cal.com client, the provider fallback chain and circuit breaker, the streaming voice pipeline and barge-in, Live mode's turn detection (pauses, merged turns, coughs, barge-in, audio limits), chunking, keyword and hybrid retrieval, tracing, the evaluation metrics and judge parsing, URL-fetch protections, every API route including authentication and limits, the WebSocket protocol, and the phone agent's tools.
 
 Quality is measured separately by the evaluation suites (see [Monitoring and evaluation](#monitoring-and-evaluation)).
 
@@ -415,6 +443,8 @@ voice_agent/
   vector_store.py           ChromaDB knowledge base
   document_processor.py     PDF / URL / text ingestion
   speech.py                 Makes answers speakable (no markdown, ₹ → rupees)
+  turn_detection.py         Live mode: Silero / loudness voice activity detection and end-of-turn logic
+  models/                   Silero VAD (ONNX, MIT licence)
   embeddings.py             ONNX embedding model with length-aware padding; query-vector cache
   contextual.py             Contextual retrieval: model-written chunk contexts at upload; speech repairs
   tracing.py                Per-turn traces, summaries and time series

@@ -175,6 +175,17 @@ LATENCY_TARGET_TOTAL_MS: int = _env_int("LATENCY_TARGET_TOTAL_MS", 3000)
 # whole first sentence (0 waits for full sentences).
 FIRST_CHUNK_MIN_CHARS: int = _env_int("FIRST_CHUNK_MIN_CHARS", 40)
 
+# ── Live conversation (web Live mode) ────────────────────────────────────────
+# The browser streams the microphone; the server decides when the caller has
+# finished speaking. "auto" uses Silero VAD (bundled, ONNX Runtime) and falls
+# back to an energy detector if it can't load; "energy" forces the fallback.
+VAD_BACKEND: str = _env_str("VAD_BACKEND", "auto").lower()
+# Pause that ends a turn. The playground's "Reply after" setting overrides it per call.
+LIVE_END_OF_TURN_MS: int = _env_int("LIVE_END_OF_TURN_MS", 700)
+# If the caller starts talking again this soon after a turn ended, while the
+# reply is still being prepared, the two parts are sent as one question.
+LIVE_MERGE_WINDOW_MS: int = _env_int("LIVE_MERGE_WINDOW_MS", 2000)
+
 # ── RAG / ChromaDB ───────────────────────────────────────────────────────────
 CHROMA_PERSIST_DIR: str = _env_str("CHROMA_PERSIST_DIR", "./chroma_db")
 CHROMA_COLLECTION_NAME: str = _env_str("CHROMA_COLLECTION_NAME", "voice_agent_kb")

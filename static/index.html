@@ -44,6 +44,12 @@
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M15 9.4V5a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5.1 2.1M19 10v1a7 7 0 0 1-1 3.6M5 10v1a7 7 0 0 0 11.9 5M12 18v4M3 3l18 18"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
+  <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-captions" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10.5 10.2a2 2 0 1 0 0 3.6M17 10.2a2 2 0 1 0 0 3.6"/></symbol>
+  <symbol id="i-hangup" viewBox="0 0 24 24"><path d="M3.5 14.6a13 13 0 0 1 17 0l-1.6 2.9-3.9-1.2-.4-2.6a10 10 0 0 0-5.2 0L9 16.3l-3.9 1.2z"/></symbol>
 </svg>
 
 <div class="shell">
@@ -145,7 +151,7 @@
               <h2>Conversation</h2>
               <div class="head-actions">
                 <div class="segmented segmented-sm" role="radiogroup" aria-label="Voice mode">
-                  <button type="button" class="seg active" role="radio" aria-checked="true" data-action="voice-mode" data-mode="handsfree">Hands-free</button>
+                  <button type="button" class="seg active" role="radio" aria-checked="true" data-action="voice-mode" data-mode="live">Live</button>
                   <button type="button" class="seg" role="radio" aria-checked="false" data-action="voice-mode" data-mode="ptt">Push to talk</button>
                 </div>
                 <button class="btn btn-sm btn-ghost" type="button" data-action="clear-conversation">Clear</button>
@@ -172,14 +178,23 @@
                 <span class="orb-core aurora-core"><svg class="icon icon-mic"><use href="#i-mic"/></svg><svg class="icon icon-stop"><use href="#i-stop"/></svg></span>
               </button>
               <div class="dock-text">
-                <div class="dock-state" id="dock-state">Tap to talk</div>
-                <div class="dock-hint" id="dock-hint">Hands-free: just speak, the agent replies when you pause.</div>
+                <div class="dock-state" id="dock-state" aria-live="polite">Tap to talk</div>
+                <div class="dock-hint" id="dock-hint">Live: just talk. The agent replies when you pause.</div>
               </div>
               <div class="meter" id="meter" aria-hidden="true"></div>
+              <div class="dock-actions" id="dock-actions" hidden>
+                <button class="icon-btn mute-btn" type="button" data-action="live-mute" aria-pressed="false" aria-label="Mute microphone" title="Mute (M)">
+                  <svg class="icon icon-on"><use href="#i-mic"/></svg><svg class="icon icon-off"><use href="#i-mic-off"/></svg>
+                </button>
+                <button class="icon-btn" type="button" data-action="live-expand" aria-label="Full screen" title="Full screen"><svg class="icon"><use href="#i-expand"/></svg></button>
+              </div>
             </div>
 
             <form class="composer" id="chat-form">
               <textarea id="text-input" rows="1" maxlength="1000" placeholder="Type a message…" aria-label="Message"></textarea>
+              <button class="btn btn-live" type="button" id="live-open-btn" data-action="live-open" aria-label="Start a live call" title="Live call: just talk, no buttons">
+                <svg class="icon"><use href="#i-wave"/></svg><span>Live</span>
+              </button>
               <button class="btn btn-primary" type="submit" id="send-btn"><svg class="icon"><use href="#i-send"/></svg>Send</button>
             </form>
           </div>
@@ -224,6 +239,15 @@
                   <option value="mr-IN">Marathi</option>
                   <option value="pa-IN">Punjabi</option>
                 </select>
+              </div>
+              <div class="field">
+                <span class="label" id="pause-label">Reply after a pause of</span>
+                <div class="segmented segmented-sm segmented-full" role="radiogroup" aria-labelledby="pause-label">
+                  <button type="button" class="seg" role="radio" aria-checked="false" data-action="pause" data-ms="500">0.5 s</button>
+                  <button type="button" class="seg active" role="radio" aria-checked="true" data-action="pause" data-ms="700">0.7 s</button>
+                  <button type="button" class="seg" role="radio" aria-checked="false" data-action="pause" data-ms="1200">1.2 s</button>
+                </div>
+                <p class="help">Live mode. Shorter replies sooner; longer suits slow speakers. If you carry on after a pause, both parts are answered as one question.</p>
               </div>
               <label class="switch">
                 <input type="checkbox" id="barge-in" checked />
@@ -516,7 +540,7 @@
   <dl class="kv kv-dialog">
     <dt>Version</dt><dd id="about-version">–</dd>
     <dt>Environment</dt><dd id="about-env">–</dd>
-    <dt>Keyboard</dt><dd>Ctrl K: search · Space (hold): talk</dd>
+    <dt>Keyboard</dt><dd>Ctrl K: search · Space (hold): talk · In a live call, M: mute, C: captions, Esc: minimise</dd>
   </dl>
 </dialog>
 
@@ -528,6 +552,35 @@
     <button class="btn" type="button" id="confirm-cancel">Cancel</button>
     <button class="btn btn-danger" type="button" id="confirm-ok">Confirm</button>
   </div>
+</dialog>
+
+<!-- Live call: full screen -->
+<dialog class="live-view" id="live-view" data-state="idle" aria-labelledby="live-title">
+  <header class="live-top">
+    <div class="live-badge"><span class="live-dot" aria-hidden="true"></span><span id="live-title">Live call</span><span class="live-timer" id="live-timer">0:00</span></div>
+    <button class="icon-btn live-min" type="button" data-action="live-minimize" aria-label="Minimise (the call continues)" title="Minimise (Esc)"><svg class="icon"><use href="#i-minimize"/></svg></button>
+  </header>
+  <div class="live-stage">
+    <div class="live-orb" aria-hidden="true">
+      <span class="aurora-glow" id="live-glow"></span>
+      <span class="aurora-core" id="live-core"></span>
+      <span class="live-ring"></span>
+    </div>
+    <p class="live-state" id="live-state" aria-live="polite">Listening</p>
+    <p class="live-hint" id="live-hint">Go ahead. I reply when you pause.</p>
+  </div>
+  <div class="live-captions" id="live-captions" aria-hidden="true">
+    <p class="cap cap-user" id="cap-user"></p>
+    <p class="cap cap-agent" id="cap-agent"></p>
+  </div>
+  <div class="live-controls">
+    <button class="live-btn mute-btn" type="button" data-action="live-mute" aria-pressed="false" aria-label="Mute microphone" title="Mute (M)">
+      <svg class="icon icon-on"><use href="#i-mic"/></svg><svg class="icon icon-off"><use href="#i-mic-off"/></svg>
+    </button>
+    <button class="live-btn live-end" type="button" data-action="live-end" aria-label="End call" title="End call"><svg class="icon"><use href="#i-hangup"/></svg></button>
+    <button class="live-btn" type="button" id="live-captions-btn" data-action="live-captions" aria-pressed="true" aria-label="Captions" title="Captions (C)"><svg class="icon"><use href="#i-captions"/></svg></button>
+  </div>
+  <p class="live-foot" id="live-foot">Turn detection · M mutes · Esc minimises</p>
 </dialog>
 
 <div class="toasts" id="toast-container" role="status" aria-live="polite"></div>

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from voice_agent import __version__, config, observability
 from voice_agent.booking import calcom, store
 from voice_agent.server.deps import Services, get_services
+from voice_agent.turn_detection import vad_status
 
 router = APIRouter(tags=["Status"])
 
@@ -47,5 +48,6 @@ async def health(services: Services = Depends(get_services)) -> dict:
         "telephony": {"configured": config.telephony_configured(), "outbound": bool(config.OUTBOUND_TRUNK_ID)},
         "auth_required": bool(config.ADMIN_API_TOKEN),
         "observability": observability.status(),
+        "turn_detection": vad_status(config.VAD_BACKEND),
         "latency_budget_ms": config.LATENCY_TARGET_TOTAL_MS,
     }
