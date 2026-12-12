@@ -1,5 +1,6 @@
 # Optional: OpenTelemetry export to Grafana Cloud (LGTM). See README, "Grafana (OpenTelemetry)".
-# Pinned to the 1.39 line because livekit-agents requires opentelemetry-api/sdk ~=1.39.
-opentelemetry-distro==0.60b1
-opentelemetry-exporter-otlp-proto-http~=1.39.1
+# Matches the OpenTelemetry line required by livekit-agents 1.9 (api/sdk >=1.45,<1.46).
+opentelemetry-distro==0.66b3
+opentelemetry-exporter-otlp-proto-http~=1.45.3
+opentelemetry-instrumentation-logging==0.66b3
 python-dotenv[cli]>=1.0,<2.0
