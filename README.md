@@ -360,6 +360,30 @@ The suite (390+ tests) runs offline in a few seconds: providers are replaced by 
 
 Quality is measured separately by the evaluation suites (see [Monitoring and evaluation](#monitoring-and-evaluation)).
 
+## Grafana (OpenTelemetry)
+
+Send traces, metrics and logs to Grafana Cloud. This runs alongside LangSmith and the local Monitoring page.
+
+1. In Grafana go to **Connections → Add new connection → OpenTelemetry (OTLP)** and select **Create token**.
+2. Copy `.env.otel.example` to `.env.otel` and paste the endpoint and the `Authorization=Basic …` header Grafana shows. `.env.otel` is git-ignored.
+3. Install the exporter and the automatic instrumentation once:
+
+```bash
+pip install -r requirements-otel.txt
+```
+
+```bash
+opentelemetry-bootstrap -a install
+```
+
+4. Start the server with instrumentation. The OTEL variables must be set before Python starts, so they are loaded from `.env.otel` by the launcher:
+
+```bash
+dotenv -f .env.otel run -- opentelemetry-instrument python app.py
+```
+
+5. Ask a few questions in the Playground, then select **Test connection** in Grafana. The service appears as `ai-calling-agent` under Application Observability → Services, with a span for every HTTP request and outgoing provider call (httpx), plus the app's logs.
+
 ## Deployment
 
 ```bash
