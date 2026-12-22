@@ -7,8 +7,8 @@
 
 import {
   $, api, confirmAction, countTo, download, el, emptyNote, errorText, formatDate, formatDuration, formatMs,
-  formatTime, formatTimestamp, getToken, icon, inr, localISODate, onLockChange, parseTimestamp, pct, pill, plural,
-  relativeTime, setContent, setToken, show, skeleton, storage, toast,
+  formatTime, formatTimestamp, icon, inr, localISODate, onLockChange, parseTimestamp, pct, pill, plural,
+  relativeTime, setContent, show, skeleton, storage, toast,
 } from './dom.js';
 import { barChart, lineChart, sparkline } from './charts.js';
 import { HandsFree, Microphone, Speaker, blobToBase64 } from './voice.js';
@@ -61,6 +61,7 @@ function showView(name) {
   const changed = view !== state.view;
   if (changed && state.view === 'playground') stopVoice();
   state.view = view;
+  updateBanner();
   document.querySelectorAll('.view').forEach((section) => {
     const active = section.id === `view-${view}`;
     section.hidden = !active;
@@ -103,25 +104,62 @@ function applyTheme(theme) {
 }
 const cycleTheme = () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]);
 
-onLockChange((locked) => show($('lock-banner'), locked));
+let adminLocked = false;
+function updateBanner() {
+  show($('lock-banner'), adminLocked && state.view !== 'playground');
+}
+onLockChange((locked) => { adminLocked = locked; updateBanner(); });
 
-function renderTokenState() {
+async function openSettings() {
+  const form = $('admin-token-form');
+  const input = $('admin-token-input');
+  const submit = form.querySelector('[type=submit]');
+  const logout = form.querySelector('[data-action=clear-token]');
   const note = $('admin-token-state');
-  if (getToken()) note.textContent = 'A token is saved for this browser tab.';
-  else if (state.health && state.health.auth_required) note.textContent = 'Required to manage documents, bookings, calls and evaluations.';
-  else note.textContent = 'This server has no admin token set, so none is needed (development mode).';
+  input.value = '';
+  note.textContent = 'Checking sign-in…';
+  show(submit, false);
+  show(logout, false);
+  show(input, false);
+  $('settings-dialog').showModal();
+  const result = await api('/admin/session');
+  const active = result.ok && result.data.signed_in;
+  const required = state.health?.auth_required !== false;
+  show(submit, !active && required);
+  show(input, !active && required);
+  show(logout, active);
+  note.textContent = active ? 'Signed in on this browser.' : required
+    ? 'Sign in for 30 days on a trusted device. Playground works without signing in.'
+    : 'Admin access is open in this development environment.';
 }
 
-function openSettings() { renderTokenState(); $('settings-dialog').showModal(); }
-
-function saveToken(event) {
+async function saveToken(event) {
   event.preventDefault();
-  const value = $('admin-token-input').value.trim();
-  if (value) setToken(value);
-  $('admin-token-input').value = '';
+  const input = $('admin-token-input');
+  const loginToken = input.value.trim();
+  input.value = '';
+  if (!loginToken) return;
+  const result = await api('/admin/session', { method: 'POST', loginToken });
+  if (!result.ok) {
+    $('admin-token-state').textContent = result.status === 401 ? 'Check your admin token and try again.' : errorText(result);
+    return;
+  }
+  const check = await api('/admin/session');
+  if (!check.data.signed_in) {
+    $('admin-token-state').textContent = 'Could not verify sign-in. Allow cookies for this site and try again.';
+    return;
+  }
   $('settings-dialog').close();
-  if (value) toast('Admin token saved for this tab.');
+  adminLocked = false;
+  updateBanner();
+  toast('Signed in on this browser.');
   showView(state.view);
+}
+
+async function signOut() {
+  const result = await api('/admin/session', { method: 'DELETE' });
+  if (!result.ok) { toast('Could not sign out. Please retry.', 'bad'); return; }
+  location.reload();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -346,7 +384,8 @@ function handleSocketMessage(message) {
       break;
     case 'noise':
       finishTurn();
-      if (!handsFree?.active) toast(message.message || 'That was hard to make out. Please try again.');
+      if (handsFree?.active) $('dock-hint').textContent = 'I missed that. Please say it again.';
+      else toast(message.message || 'That was hard to make out. Please try again.');
       break;
     case 'text_chunk':
       if (state.discardAudio) break;
@@ -1327,7 +1366,7 @@ const ACTIONS = {
   'close-nav': () => closeNav(),
   'refresh-view': () => showView(state.view),
   'open-settings': () => openSettings(),
-  'clear-token': () => { setToken(''); renderTokenState(); toast('Admin token removed.'); },
+  'clear-token': signOut,
   'cycle-theme': () => cycleTheme(),
   'open-palette': () => openPalette(),
   'toggle-voice': () => toggleVoice(),

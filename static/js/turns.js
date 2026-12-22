@@ -1,7 +1,7 @@
 // All timing follows recorded audio, independent of main-thread timer jitter.
 export class TurnDetector {
   constructor() {
-    this.floor = 0.003;
+    this.floor = 0.0012;
     this.tail = 0;
     this.background = [];
     this.reset();
@@ -48,26 +48,32 @@ export class TurnDetector {
     if (!this.hearing) {
       if (this.frames.length > 21) this.frames.shift();
       const gate = echo ? Math.max(0.024, this.floor * 4, playbackLevel * 0.24)
-                        : Math.max(0.007, this.floor * 2.6);
+                        : Math.max(0.0025, this.floor * 1.95);
       // Reject low rumble, broadband hiss and isolated clicks.
-      const candidate = level > gate && crossings >= 5 && crossings < 160;
-      this.attack = candidate ? this.attack + 1 : Math.max(0, this.attack - 2);
+      const candidate = level > gate && crossings >= 3 && crossings < Math.min(185, frame.length * 0.42);
+      this.attack = candidate ? this.attack + 1 : Math.max(0, this.attack - 1);
       if (!candidate && !echo && !this.attack) {
         this.floor += (Math.min(level, 0.04) - this.floor) * (level < this.floor ? 0.1 : 0.025);
       }
-      if (this.attack < (echo ? 9 : 4)) return;
+      if (this.attack < (echo ? 6 : 3)) return;
       this.hearing = true;
       this.voiced = this.attack;
       return { start: true };
     }
-    if (level > Math.max(0.004, this.floor * 1.65)) {
+    if (level > Math.max(0.0022, this.floor * 1.55)) {
       this.voiced++;
       this.quiet = 0;
     } else this.quiet++;
     // Short acknowledgments finish quickly. Leave room to pause in longer sentences.
     const hangover = this.voiced < 26 ? 20 : this.voiced < 85 ? 26 : 34;
     if (this.quiet < hangover && this.frames.length < 1500) return;
-    const frames = this.voiced >= 6 ? this.frames.slice(0, this.frames.length - Math.max(0, this.quiet - 6)) : null;
+    const frames = this.voiced >= 3 ? this.frames.slice(0, this.frames.length - Math.max(0, this.quiet - 7)) : null;
+    // A short word can arrive immediately after activation. Give the recognizer
+    // enough context without dropping the turn at the 300 ms transport guard.
+    if (frames && frames.length < 30) {
+      const silence = new Float32Array(frame.length);
+      while (frames.length < 30) frames.unshift(silence);
+    }
     this.reset();
     return { frames };
   }
@@ -77,6 +83,9 @@ export class TurnDetector {
 export function wavClip(frames, rate) {
   const size = frames[0].length;
   const count = Math.round(frames.length * size * 16000 / rate);
+  let peak = 0;
+  for (const frame of frames) for (const x of frame) peak = Math.max(peak, Math.abs(x));
+  const gain = Math.min(5, Math.max(1, 0.45 / (peak || 1)));
   const bytes = new ArrayBuffer(44 + count * 2);
   const view = new DataView(bytes);
   const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
@@ -88,7 +97,7 @@ export function wavClip(frames, rate) {
   for (let i = 0; i < count; i++) {
     const j = Math.floor(i * rate / 16000);
     const sample = frames[Math.floor(j / size)][j % size];
-    view.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, sample)) * 32767, true);
+    view.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, sample * gain)) * 32767, true);
   }
   return { blob: new Blob([bytes], { type: 'audio/wav' }), mimeType: 'audio/wav', durationMs: count / 16 };
 }

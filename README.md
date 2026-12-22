@@ -31,7 +31,7 @@ A voice agent that answers and places phone calls, answers questions from your o
                                     booking and call log, used as LLM tools)
 ```
 
-**Latency.** The model's answer is streamed and cut into speakable pieces as it arrives. Each piece goes to text-to-speech while the model is still writing. The first piece may end at a clause (a comma or semicolon) once it is 40 characters long, so the caller starts hearing the reply before the first sentence is finished (`FIRST_CHUNK_MIN_CHARS`). In the browser's hands-free mode, a 600 ms pause ends your turn; on the phone, the speech-to-text service decides.
+**Latency.** The model's answer is streamed and cut into speakable pieces as it arrives. Each piece goes to text-to-speech while the model is still writing. The first piece may end at a clause (a comma or semicolon) once it is 40 characters long, so the caller starts hearing the reply before the first sentence is finished (`FIRST_CHUNK_MIN_CHARS`). Hands-free mode waits 400 to 680 ms after speech, depending on phrase length. On the phone, the speech-to-text service decides.
 
 Our own code adds about 5 ms per turn (p50; 10 ms p95, 13 ms worst): knowledge search plus the pipeline, measured with the real embedding model and instant stand-in services over the 63 golden questions. The rest is the speech and model services. To measure them with your keys:
 
@@ -412,10 +412,23 @@ tests/                      Test suite
 
 ## Vercel deployment
 
-[Open the Calling Agent Console](https://broukrutha-voice-agent.vercel.app). The deployment serves the same static files and FastAPI routes as the local console. Set a private `ADMIN_API_TOKEN` of at least 24 random characters and enter it in Settings for management actions. Keep all provider credentials on the server.
+[Open the Calling Agent Console](https://broukrutha-voice-agent.vercel.app). The deployment serves the same static files and FastAPI routes as the local console. Set a private `ADMIN_API_TOKEN` of at least 24 random characters and enter it once in Settings on a trusted browser for management actions. A signed HttpOnly cookie lasts 30 days. Sign out in Settings to clear it on that browser. Rotating the token invalidates all signed sessions. Playground needs no sign-in. Keep all provider credentials on the server.
 
 Vercel uses the web dependencies in `pyproject.toml`. Set `VOICE_DATABASE_URL` to a private PostgreSQL connection string with TLS enabled and redeploy. Tables are created on first use. This stores bookings, calls, traces, evaluation runs and uploaded knowledge across deployments. The hosted search combines BM25 with term-frequency cosine similarity and supports a 10 MB serialized collection. A short console guide is added on first use. Only upload material intended for callers. Local installations without this variable use SQLite and Chroma via `requirements.txt`. Existing local records are not imported.
 
 Voice and model requests require configured providers. Check `/health` for service status. Real phone calls also require a LiveKit SIP trunk and an always-running worker on a separate host. Configure the worker with the same database and provider settings. Keep credentials out of source control.
 
 The optional Relay connector authenticates `POST /relay/transcribe` with a separate server-side `RELAY_VOICE_TOKEN`. Set the same random value on both services and configure `SARVAM_API_KEY` on the calling agent. Requests contain a short WebM recording and language code. This endpoint only returns text and cannot place calls or change a delivery.
+
+### Hands-free regression tests
+
+Use Node 22.12+ and a development Python environment. No paid provider calls are made.
+
+```bash
+python -m pip install espeakng-loader==0.2.4
+python tests/short_words.py /tmp/words
+node --test tests/handsfree.mjs
+node tests/voice_matrix.mjs /tmp/words
+```
+
+The matrix generates 20 short phrases across English, Hindi, Tamil and Telugu at three speeds, four volumes, three noise levels and two starting offsets. It checks for exactly one transportable clip per input, plus 180 negative controls for noise and clicks. This measures capture and segmentation. Transcription quality and real microphone performance require separate checks.

@@ -100,8 +100,8 @@
 
     <div class="banner" id="lock-banner" hidden>
       <svg class="icon"><use href="#i-lock"/></svg>
-      <span>Activity, documents and bookings are protected. Enter the admin token to manage them.</span>
-      <button class="btn btn-sm" type="button" data-action="open-settings">Enter token</button>
+      <span>Sign in to manage private activity, documents and bookings.</span>
+      <button class="btn btn-sm" type="button" data-action="open-settings">Sign in</button>
     </div>
 
     <main class="content">
@@ -504,13 +504,13 @@
   </form>
   <form id="admin-token-form" autocomplete="off">
     <div class="field">
-      <label for="admin-token-input">Admin token</label>
+      <label for="admin-token-input">Admin access</label>
       <input type="password" id="admin-token-input" placeholder="Paste the server's ADMIN_API_TOKEN" autocomplete="off" />
       <p class="help" id="admin-token-state"></p>
     </div>
     <div class="dialog-actions">
-      <button class="btn" type="button" data-action="clear-token">Forget token</button>
-      <button class="btn btn-primary" type="submit">Save</button>
+      <button class="btn" type="button" data-action="clear-token">Sign out</button>
+      <button class="btn btn-primary" type="submit">Sign in</button>
     </div>
   </form>
   <dl class="kv kv-dialog">

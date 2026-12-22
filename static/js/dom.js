@@ -132,9 +132,8 @@ export const storage = {
   },
 };
 
-const TOKEN_KEY = 'adminApiToken';
-export const getToken = () => storage.get(sessionStorage, TOKEN_KEY);
-export const setToken = (value) => storage.set(sessionStorage, TOKEN_KEY, value);
+// Remove credentials left by the previous tab-only sign-in.
+storage.set(sessionStorage, 'adminApiToken', '');
 
 // ── API ──────────────────────────────────────────────────────────────────────
 
@@ -143,9 +142,10 @@ const listeners = new Set();
 export const onLockChange = (callback) => listeners.add(callback);
 
 /** JSON request → {ok, status, data}. Never throws for HTTP errors. */
-export async function api(path, { method = 'GET', body, form, admin = false, raw = false } = {}) {
+export async function api(path, { method = 'GET', body, form, admin = false, raw = false, loginToken = '' } = {}) {
   const headers = {};
-  if (admin && getToken()) headers['X-Admin-Token'] = getToken();
+  if (admin || path === '/admin/session') headers['X-Voice-Console'] = '1';
+  if (loginToken && path === '/admin/session') headers['X-Admin-Token'] = loginToken;
   const init = { method, headers };
   if (form) init.body = form;
   else if (body !== undefined) {
@@ -159,7 +159,7 @@ export async function api(path, { method = 'GET', body, form, admin = false, raw
   } catch (_) {
     return { ok: false, status: 0, data: { detail: 'The server could not be reached.' } };
   }
-  if (admin) listeners.forEach((callback) => callback(response.status === 401));
+  if (admin && (response.ok || response.status === 401)) listeners.forEach((callback) => callback(response.status === 401));
   if (raw) return { ok: response.ok, status: response.status, data: await response.text() };
   let data = {};
   try { data = await response.json(); } catch (_) { /* empty or non-JSON body */ }

@@ -80,7 +80,7 @@ def test_split_sentences(text, expected):
 
 @pytest.mark.parametrize("text,in_dialog,expected", [
     ("", False, True), ("...", False, True), ("um uh", False, True), ("Hmm.", True, True),
-    ("ok", False, True), ("no", True, False), ("11", True, False), ("11", False, True),
+    ("ok", False, False), ("Hi!", False, False), ("No.", False, False), ("जी", False, False), ("no", True, False), ("11", True, False), ("11", False, True),
     ("what are your hours", False, False), ("हाँ", True, False),
 ])
 def test_noise_filter_keeps_short_answers_inside_a_dialog(text, in_dialog, expected):

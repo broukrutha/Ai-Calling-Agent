@@ -487,3 +487,42 @@ def test_ws_new_utterance_interrupts_the_answer_in_progress(client, provider):
         assert not any(e["type"] == "done" for e in events)     # the interrupted turn never finished
         assert events[-1]["answer"] == "Short."
     assert asyncio.iscoroutinefunction(provider.synthesize)
+
+
+def test_browser_session_boundaries(client, locked, monkeypatch):
+    headers = {"X-Voice-Console": "1"}
+    url = "/admin/session"
+    assert client.post(url, headers=ADMIN).status_code == 403
+    assert client.post(url, headers=headers).status_code == 401
+    assert client.post(url, headers={**headers, **ADMIN, "origin": "https://other.example"}).status_code == 403
+    resp = client.post(url, headers={**headers, **ADMIN})
+    assert resp.status_code == 200
+    cookie = resp.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "Max-Age=2592000" in cookie and "SameSite=strict" in cookie
+    assert ADMIN["X-Admin-Token"] not in cookie
+    assert client.get(url, headers=headers).json()["signed_in"]
+    assert client.get("/booking/stats", headers=headers).status_code == 200
+    assert client.get("/booking/stats").status_code == 401
+    for bad in [{"Sec-Fetch-Site": "cross-site"}, {"origin": "https://other.example"}, {"X-Admin-Token": "bad"}]:
+        assert client.get("/booking/stats", headers={**headers, **bad}).status_code == 401
+    assert client.delete(url, headers=headers).status_code == 200
+    assert client.get("/booking/stats", headers=headers).status_code == 401
+    client.post(url, headers={**headers, **ADMIN})
+    monkeypatch.setattr(config, "ADMIN_API_TOKEN", "rotated-test-only-value")
+    assert client.get("/booking/stats", headers=headers).status_code == 401
+
+
+def test_secure_cookie(client, locked, monkeypatch):
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    r = client.post("/admin/session", headers={**ADMIN, "X-Voice-Console": "1"})
+    assert "__Host-voice-admin=" in r.headers["set-cookie"]
+    assert "Secure" in r.headers["set-cookie"]
+
+
+@pytest.mark.parametrize("word", ["Hi!", "No.", "OK", "हाँ", "जी", "சரி", "సరే"])
+def test_short_words_reach_the_conversation(client, provider, word):
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json(_audio_message(provider, word, duration_ms=600))
+        events = _until(ws, "transcript", "noise", "error")
+        assert events[-1]["type"] == "transcript"
+        assert events[-1]["text"] == word

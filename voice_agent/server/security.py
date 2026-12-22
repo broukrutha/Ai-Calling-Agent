@@ -44,7 +44,10 @@ def token_is_valid(token: str) -> bool:
 
 async def require_admin(request: Request) -> None:
     """Dependency for admin-only routes."""
-    if not token_is_valid(_presented_token(request.headers)):
+    from voice_agent.server.browser_session import signed_in
+
+    token = _presented_token(request.headers)
+    if not token_is_valid(token) and (token or not signed_in(request)):
         raise HTTPException(
             status_code=401,
             detail="A valid admin token is required.",

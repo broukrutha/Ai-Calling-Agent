@@ -44,3 +44,18 @@ test('steady background hum does not cause repeated uploads', () => {
   assert.equal(feed(d, 2000, 0.025).filter(e => e.frames).length, 0);
   assert.equal(d.hearing, false);
 });
+
+test('a 60 ms word at startup gets padding and bounded gain', async () => {
+  for (const rate of [16000, 22050, 44100, 48000]) {
+    const d = new TurnDetector();
+    const frame = Float32Array.from({ length: rate / 50 }, (_, i) => 0.012 * Math.sin(2*Math.PI*230*i/rate));
+    for (let i=0; i<3; i++) d.push(frame, false, true);
+    const silence = new Float32Array(frame.length);
+    let event;
+    for (let i=0; i<20; i++) event = d.push(silence, false, true);
+    const clip = wavClip(event.frames, rate);
+    assert.equal(clip.durationMs, 600);
+    const samples = new Int16Array(await clip.blob.arrayBuffer(),44);
+    assert.ok(Math.max(...samples) > 1500);
+  }
+});

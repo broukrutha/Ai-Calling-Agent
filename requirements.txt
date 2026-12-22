@@ -36,3 +36,5 @@ livekit-plugins-sarvam>=1.4,<2.0
 
 # Shared hosted knowledge and call records
 psycopg[binary]>=3.2,<4
+
+itsdangerous>=2.2,<3

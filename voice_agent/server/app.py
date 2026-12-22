@@ -27,7 +27,7 @@ from voice_agent.booking import calcom, store
 from voice_agent.document_processor import IngestError
 from voice_agent.logging_config import configure_logging, request_id_var
 from voice_agent.sarvam_client import ProviderError
-from voice_agent.server import security
+from voice_agent.server import browser_session, security
 from voice_agent.server.deps import AgentUnavailableError, Services
 from voice_agent.server.routes import booking, calls, chat, evaluation, health, knowledge, ops, voice_ws
 
@@ -114,6 +114,9 @@ def create_app(services: Services | None = None) -> FastAPI:
         if request.url.path == "/" or request.url.path.startswith("/static"):
             response.headers.setdefault("Cache-Control", "no-cache")
 
+        else:
+            response.headers["Cache-Control"] = "private, no-store"
+
         if not request.url.path.startswith(("/static", "/healthz")):
             logger.info(
                 "%s %s → %d (%.0f ms) [%s]",
@@ -124,7 +127,7 @@ def create_app(services: Services | None = None) -> FastAPI:
 
     _register_error_handlers(app)
 
-    for module in (health, knowledge, chat, booking, calls, ops, evaluation, voice_ws):
+    for module in (browser_session, health, knowledge, chat, booking, calls, ops, evaluation, voice_ws):
         app.include_router(module.router)
 
     if STATIC_DIR.exists():

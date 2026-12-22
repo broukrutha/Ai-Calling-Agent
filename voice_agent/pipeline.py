@@ -72,9 +72,10 @@ def is_noise(transcript: str, *, in_dialog: bool = False) -> bool:
     words = text.split()
     if all(word.strip("?.!,") in _FILLER_WORDS for word in words):
         return True
+    # Short words such as hi, OK, no, जी and ना carry meaning even on turn one.
     if in_dialog:
         return False
-    return len(text) < 3 or text.replace(" ", "").isdigit()
+    return text.replace(" ", "").isdigit() or (len(text) == 1 and text.isascii())
 
 
 _ROMAN_TELUGU = frozenset({
