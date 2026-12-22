@@ -9,12 +9,13 @@ Run a single process: conversation state and rate limits are kept in memory.
 
 import os
 
-if os.environ.get("VERCEL") or os.environ.get("VOICE_PRACTICE") == "1":
-    from fastapi import FastAPI
+from fastapi import FastAPI
 
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+if os.environ.get("VERCEL") or os.environ.get("VOICE_PRACTICE") == "1":
     from voice_agent.practice import router
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(router)
 else:
     from voice_agent import config
