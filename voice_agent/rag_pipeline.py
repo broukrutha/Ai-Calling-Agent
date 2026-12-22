@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -88,6 +89,22 @@ class RAGPipeline:
 
     async def retrieve(self, query: str, k: int | None = None) -> Retrieval:
         """Relevant context for ``query``, formatted for the prompt."""
+        # Only the hosted profile omits the local Chroma model. Provide basic
+        # console help without treating it as indexed business information.
+        if os.getenv("VERCEL") and not self.vs.is_available():
+            return Retrieval(
+                context=(
+                    "[Source: Console help] This is the AI Calling Agent, a voice and text assistant. "
+                    "A visitor can say hello, ask about the assistant, or request an appointment. "
+                    "The Playground accepts typed questions and microphone recordings. "
+                    "Sarvam Saaras converts speech to text and Bulbul reads responses aloud. "
+                    "For an appointment, tell the assistant a preferred date and time, review the "
+                    "details, then confirm. Nothing in this guide confirms availability or a booking. "
+                    "The document index is unavailable here. Business-specific information such as "
+                    "prices, policies, contact details and services is unknown."
+                ),
+                sources=["Console help"],
+            )
         k = k or config.TOP_K_RETRIEVAL
         if any(phrase in query.lower() for phrase in _BROAD_QUERY_PHRASES):
             k = max(k * 2, 4)
