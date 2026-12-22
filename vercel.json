@@ -1,0 +1,5 @@
+{
+  "framework": "fastapi",
+  "regions": ["sin1"],
+  "functions": {"app.py": {"includeFiles": "static/**", "maxDuration": 60}}
+}
