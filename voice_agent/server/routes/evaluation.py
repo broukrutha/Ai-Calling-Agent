@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import secrets
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,14 @@ router = APIRouter(prefix="/evaluation", tags=["Evaluation"], dependencies=[Depe
 
 
 def generated_dataset_path() -> Path:
+    if os.getenv("VOICE_DATABASE_URL"):
+        from voice_agent.hosted_db import get_data
+
+        path = Path(tempfile.gettempdir()) / "generated.jsonl"
+        row = get_data("generated")
+        if row:
+            path.write_text(row["body"], encoding="utf-8")
+        return path
     return Path(config.EVAL_DATA_DIR) / "generated.jsonl"
 
 
@@ -120,6 +130,8 @@ async def start_run(req: EvalRunRequest, request: Request, services: Services = 
         )
     embedder = getattr(services, "eval_embedding_function", None)
     request.app.state.eval_task = asyncio.create_task(_execute(run_id, suites, req.kb, services, embedder))
+    if os.getenv("VERCEL"):
+        await request.app.state.eval_task
     return {"status": "ok", "id": run_id}
 
 
@@ -178,4 +190,8 @@ async def generate(req: GenerateRequest, services: Services = Depends(get_servic
     path = generated_dataset_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(save_cases, cases, path)
+    if os.getenv("VOICE_DATABASE_URL"):
+        from voice_agent.hosted_db import save_data
+
+        await asyncio.to_thread(save_data, "generated", path.read_text(encoding="utf-8"))
     return {"status": "ok", "cases": len(cases), "answerable": sum(1 for case in cases if case.answerable)}

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 
 from livekit import api
@@ -56,6 +57,10 @@ async def _get_rag():
             from voice_agent.sarvam_client import SarvamClient
 
             def build():
+                if os.getenv("VOICE_DATABASE_URL"):
+                    from voice_agent.hosted_search import HostedSearch
+
+                    return RAGPipeline(vector_store=HostedSearch(), sarvam_client=SarvamClient())
                 return RAGPipeline(sarvam_client=SarvamClient())
 
             _rag = await asyncio.to_thread(build)

@@ -388,10 +388,11 @@ def test_ws_voice_turn_streams_events_in_order(client, provider):
         ws.send_json({"type": "ping"})
         assert ws.receive_json() == {"type": "pong", "ready": True}
 
-        ws.send_json(_audio_message(provider, "What are your office hours?", duration_ms=2000))
+        ws.send_json(_audio_message(provider, "What are your office hours?", duration_ms=2000, turn_id=7))
         events = _until(ws, "done", "error")
         kinds = [e["type"] for e in events]
         assert kinds[:2] == ["processing", "transcript"] and kinds[-1] == "done"
+        assert all(event["turn_id"] == 7 for event in events)
         assert events[-1]["trace_id"] and events[-1]["citations"][0]["source"] == "faq.txt"
         audio = [base64.b64decode(e["audio"]) for e in events if e["type"] == "audio_chunk"]
         assert audio == [b"AUDIO<Our office is open nine to five.>", b"AUDIO<Visit any weekday.>"]

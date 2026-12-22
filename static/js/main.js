@@ -30,6 +30,8 @@ const state = {
   voiceMode: storage.get(localStorage, 'voiceMode') || 'handsfree',
   voiceState: 'idle',
   discardAudio: false,
+  turn: 0,
+  pending: false,
   streamingEl: null,
   streamingText: '',
   spokenEl: null,
@@ -57,6 +59,7 @@ const VIEWS = {
 function showView(name) {
   const view = VIEWS[name] ? name : 'overview';
   const changed = view !== state.view;
+  if (changed && state.view === 'playground') stopVoice();
   state.view = view;
   document.querySelectorAll('.view').forEach((section) => {
     const active = section.id === `view-${view}`;
@@ -316,9 +319,11 @@ function connectWebSocket() {
   socket.addEventListener('message', (event) => {
     let message;
     try { message = JSON.parse(event.data); } catch (_) { return; }
+    if (state.ws !== socket || (message.turn_id != null && message.turn_id !== state.turn)) return;
     handleSocketMessage(message);
   });
   socket.addEventListener('close', () => {
+    if (state.ws !== socket) return;
     show($('live-chip'), false);
     finishTurn();
     state.wsTimer = setTimeout(connectWebSocket, state.wsRetryMs);
@@ -377,6 +382,7 @@ function handleSocketMessage(message) {
 }
 
 function finishTurn() {
+  state.pending = false;
   state.streamingEl?.classList.remove('streaming');
   state.streamingEl = null;
   state.streamingText = '';
@@ -479,7 +485,8 @@ function sendText(query) {
   if (!socketReady()) { toast('Reconnecting to the server…', 'bad'); connectWebSocket(); return; }
   $('send-btn').disabled = true;
   setVoiceState('thinking');
-  send({ type: 'query', query });
+  state.pending = true;
+  send({ type: 'query', query, turn_id: ++state.turn });
 }
 
 function submitChat(event) {
@@ -530,7 +537,11 @@ speaker.onchange = (speaking) => {
 /** Stop the agent mid-answer: silence playback and cancel the server turn. */
 function interrupt() {
   const speaking = speaker.speaking;
-  if (!speaking && !state.streamingEl && state.voiceState !== 'thinking') return;
+  state.turn++;
+  if (!speaking && !state.pending && !state.streamingEl && state.voiceState !== 'thinking') {
+    speaker.stop(); // invalidate clips still decoding
+    return;
+  }
   const cut = state.streamingEl || (speaking ? state.spokenEl : null);
   speaker.stop();
   state.discardAudio = true;
@@ -541,23 +552,57 @@ function interrupt() {
 
 async function sendClip(clip) {
   if (!clip || clip.durationMs < 300) { toast('That was too short. Keep talking a little longer.'); setVoiceState('idle'); return; }
-  if (!socketReady()) { toast('The connection dropped. Please try again.', 'bad'); return; }
   setVoiceState('thinking');
+  const turn = ++state.turn;
+  state.pending = true;
+  // Hold only an unsent clip while the first connection opens. Never replay
+  // a previously submitted turn, which could repeat a booking request.
+  const deadline = performance.now() + 10000;
+  if (!socketReady()) {
+    connectWebSocket();
+    $('dock-hint').textContent = 'Connecting… keeping your last phrase for up to 10 seconds.';
+    while (turn === state.turn && !socketReady() && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    if (turn !== state.turn) return;
+    if (!socketReady() || performance.now() >= deadline) {
+      finishTurn();
+      toast('Could not connect. Please repeat that when Live appears.', 'bad');
+      return;
+    }
+    state.pending = true;
+    setVoiceState('thinking');
+  }
+  const data = await blobToBase64(clip.blob);
+  if (turn !== state.turn) return;
+  if (!socketReady()) { finishTurn(); toast('Connection lost. Please repeat that.', 'bad'); return; }
   send({
-    type: 'audio',
-    data: await blobToBase64(clip.blob),
+    type: 'audio', turn_id: turn, data,
     format: clip.mimeType.replace('audio/', ''),
     language: $('language-select').value,
     duration_ms: Math.round(clip.durationMs),
   });
 }
 
+let opening = false;
+let micSession = 0;
 async function ensureMic() {
+  if (opening) return false;
   if (!Microphone.supported()) { toast('This browser cannot record audio. Type your message instead.', 'bad'); return false; }
-  try { await mic.start(); return true; } catch (_) {
+  opening = true;
+  const session = ++micSession;
+  try {
+    await mic.start();
+    if (session !== micSession) { mic.stop(); return false; }
+    mic.stream.getAudioTracks()[0].onended = () => {
+      if (session === micSession) { stopVoice(); toast('Microphone disconnected.', 'bad'); }
+    };
+    return true;
+  } catch (_) {
+    mic.stop();
     toast('Microphone access is blocked. Allow it in your browser settings.', 'bad');
     return false;
-  }
+  } finally { opening = false; }
 }
 
 async function toggleVoice() {
@@ -571,7 +616,11 @@ async function toggleVoice() {
       onBargeIn: () => interrupt(),
       bargeIn: () => $('barge-in').checked,
     });
-    await handsFree.start();
+    try { await handsFree.start(); } catch {
+      stopVoice();
+      toast('Hands-free unavailable. Try push-to-talk.', 'bad');
+      return;
+    }
     startMeter();
     return;
   }
@@ -594,7 +643,10 @@ async function stopPushToTalk() {
   await sendClip(clip);
 }
 
+window.addEventListener('pagehide', stopVoice);
 function stopVoice() {
+  micSession++;
+  if (handsFree || speaker.speaking || state.pending) interrupt();
   handsFree?.stop();
   handsFree = null;
   if (mic.recording) mic.discard();
