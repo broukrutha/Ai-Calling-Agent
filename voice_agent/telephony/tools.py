@@ -11,10 +11,11 @@ business facts and could never actually create a booking.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 
-from voice_agent import clock, config
+from voice_agent import clock, config, observability
 from voice_agent.booking import calcom, nlu, store
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ def _parse_slot(value: str) -> str | None:
 async def search_knowledge_base(rag, query: str) -> str:
     """Look up business information. ``rag`` is a :class:`RAGPipeline`."""
     retrieval = await rag.retrieve(query)
+    if observability.enabled():
+        await asyncio.to_thread(observability.export_search, query, retrieval, "phone")
     if not retrieval.context:
         return "No information about that was found in the knowledge base."
     return retrieval.context
