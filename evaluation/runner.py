@@ -12,6 +12,7 @@ Knowledge bases:
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -47,8 +48,13 @@ def build_sample_store(embedding_function: Any = None, contextual: bool = True) 
     """
     from voice_agent.vector_store import VectorStore, chunk_id
 
-    store = VectorStore(persist_dir=tempfile.mkdtemp(prefix="eval-kb-"), collection_name="eval_sample",
-                        embedding_function=embedding_function)
+    if os.getenv("VOICE_DATABASE_URL") and embedding_function is None:
+        from voice_agent.hosted_search import HostedSearch
+
+        store = HostedSearch(sample=True)
+    else:
+        store = VectorStore(persist_dir=tempfile.mkdtemp(prefix="eval-kb-"), collection_name="eval_sample",
+                            embedding_function=embedding_function)
     if not store.is_available():
         raise RuntimeError(f"The embedding model could not be loaded: {store.init_error}")
     docs = sample_documents()

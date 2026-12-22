@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 
 from fastapi import Request, WebSocket
@@ -33,7 +34,14 @@ class Services:
     def vector_store(self) -> VectorStore:
         with self._lock:
             if self._vector_store is None:
-                self._vector_store = self._agent.rag.vs if self._agent is not None else VectorStore()
+                if self._agent is not None:
+                    self._vector_store = self._agent.rag.vs
+                elif os.getenv("VOICE_DATABASE_URL"):
+                    from voice_agent.hosted_search import HostedSearch
+
+                    self._vector_store = HostedSearch()
+                else:
+                    self._vector_store = VectorStore()
             return self._vector_store
 
     @property
