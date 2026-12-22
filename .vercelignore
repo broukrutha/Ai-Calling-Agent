@@ -1,0 +1,10 @@
+.env*
+**/*.db*
+requirements*.txt
+tests/
+static/
+evaluation/
+scripts/
+voice_agent/telephony/
+voice_agent/server/
+**/__pycache__/

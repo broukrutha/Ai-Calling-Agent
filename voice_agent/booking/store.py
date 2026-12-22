@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from voice_agent import clock, config
@@ -73,6 +74,21 @@ _MIGRATIONS = [
 ]
 
 
+_practice: ContextVar[sqlite3.Connection | None] = ContextVar("practice", default=None)
+
+
+@contextmanager
+def practice_calendar() -> Iterator[None]:
+    """Per-request mock calendar. Never open the persistent booking database."""
+    conn = _open(":memory:")
+    token = _practice.set(conn)
+    try:
+        yield
+    finally:
+        _practice.reset(token)
+        conn.close()
+
+
 def _db_path() -> str:
     return os.path.abspath(config.BOOKINGS_DB_PATH)
 
@@ -82,7 +98,8 @@ def _today() -> str:
 
 
 def _open(path: str) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if path != ":memory:":
+        os.makedirs(os.path.dirname(path), exist_ok=True)
     conn = sqlite3.connect(path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -104,6 +121,11 @@ def _open(path: str) -> sqlite3.Connection:
 @contextmanager
 def _get_conn() -> Iterator[sqlite3.Connection]:
     """Thread-local connection, committed on success and rolled back on error."""
+    practice = _practice.get()
+    if practice is not None:
+        with practice:
+            yield practice
+        return
     path = _db_path()
     if getattr(_local, "path", None) != path:
         close()

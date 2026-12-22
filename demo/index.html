@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice Desk · Appointment assistant</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f0;color:#172e2a;font:16px/1.5 system-ui,sans-serif}header,main,footer{width:min(1050px,91%);margin:auto}header,footer,.row,form{display:flex;align-items:center;justify-content:space-between;gap:10px}header{padding:26px 0;border-bottom:1px solid #d2dcd6}header b{font-size:20px;letter-spacing:-.7px}header b:before{content:'◖◗';color:#08735f;margin-right:9px}small,footer{font-size:13px;color:#536962}main{display:grid;grid-template-columns:2fr 3fr;gap:22px;padding:44px 0}article,section{border-radius:24px;padding:30px}article{background:radial-gradient(ellipse at 100% 50%,#1c6354,transparent 65%),#103d35;color:#f7fffc;display:flex;flex-direction:column;justify-content:space-between}h1{font-size:clamp(34px,4vw,53px);letter-spacing:-2px;line-height:1.08;font-weight:550;margin:20px 0}article p{color:#c0dcd3}label,.eyebrow{font-size:11px;letter-spacing:1.7px;text-transform:uppercase;font-weight:700;color:#88e6c4}#wave{display:flex;gap:4px;height:140px;align-items:center}i{flex:1;background:#95f0c8;border-radius:5px}section{background:white;border:1px solid #dee5df;box-shadow:0 12px 40px #1d46330a;min-width:0}button,input{font:inherit;border:1px solid #d4dfd8;padding:11px 15px;border-radius:12px;color:inherit;background:white}button{cursor:pointer;font-size:14px;font-weight:550}button:hover{background:#eaf7f0}button:disabled{opacity:.55;cursor:default}input{width:0;flex:1}.primary{background:#10614f;color:white;border:0;padding:13px 18px}.primary:hover{background:#094838}#log{height:277px;overflow:auto;padding:15px 0;margin:18px 0;border-block:1px solid #edf0ee}#log p{width:fit-content;max-width:88%;border-radius:16px 16px 16px 3px;padding:13px 16px;background:#f0f4f1;margin:8px 0;overflow-wrap:anywhere}#log .user{margin-left:auto;background:#d5f6e7;border-radius:16px 16px 3px}.actions{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}.actions button{padding:8px 12px;border-radius:18px}#status{display:block;min-height:23px}a{color:#1c6652}footer{padding-bottom:20px;flex-wrap:wrap}@media(max-width:720px){main{grid-template-columns:1fr;padding:16px 0;gap:12px}article,section{padding:18px}article p,#wave,article strong{display:none}h1{font-size:29px;margin:8px 0}#log{height:215px}header{padding:14px 0}.row{flex-wrap:wrap}button{padding:9px}article small{color:#fff}}
+</style>
+</head>
+<body>
+<header><b>Voice Desk</b><small>Practice calendar · IST</small></header>
+<main>
+<article>
+<div><span class="eyebrow">Appointment assistant</span><h1>Find a time<br>that works.</h1><p>Say a day and time, review the transcript and confirm the slot.</p></div>
+<div id="wave" aria-hidden="true"></div>
+<div><strong>Demo Guest</strong><p>Appointments are simulated. No calls, emails or calendar invites leave this demo.</p></div>
+</article>
+<section>
+<div class="row"><b>Booking conversation</b><button id="reset">Start over</button></div>
+<div id="log" role="log"></div>
+<div id="suggest" class="actions"></div>
+<form><input maxlength="240" required id="msg" aria-label="Message" placeholder="Type a day and time"><button class="primary" id="send">Send</button></form>
+<div class="actions"><button id="mic">Speak</button><button id="play">Listen</button></div>
+<small id="status" role="status"></small>
+<small>Use fictional details. Your browser may process speech online. No real bookings.</small>
+</section>
+</main>
+<footer><span>AI Calling Agent · English · India</span><a href="https://github.com/broukrutha/Ai-Calling-Agent">View the project ↗</a></footer>
+<script src="/speech.js"></script>
+<script>
+const el=id=>document.getElementById(id), input=el('msg'), statusText=el('status');
+let turns=[], last='', busy=false;
+for(let i=0;i<60;i++){
+ const bar=document.createElement('i');
+ bar.style.height=(5+Math.sin(Math.PI*i/60)**2*(23+88*Math.cos(i*1.74)**2))+'px';
+ el('wave').append(bar);
+}
+function bubble(text,role='bot'){
+ const p=document.createElement('p');p.textContent=text;p.className=role;
+ el('log').append(p);el('log').scrollTop=el('log').scrollHeight;
+ if(role==='bot')last=text;
+}
+function choices(values){
+ el('suggest').replaceChildren();
+ for(const value of values){
+  const b=document.createElement('button');b.textContent=value;
+  b.onclick=()=>{input.value=value;input.focus()};el('suggest').append(b);
+ }
+}
+function start(){
+ turns=[];el('log').replaceChildren();input.value='';input.disabled=el('send').disabled=false;
+ bubble('Hi, I can help book a practice appointment. Which weekday and time work for you?');
+ choices(['Tomorrow at 3 pm','Next Monday morning']);
+}
+start();
+const stopAudio=enableSpeech({mic:el('mic'), play:el('play'), status:statusText,input,language:()=>'en-IN',latest:()=>last});
+el('reset').onclick=()=>{if(!busy){stopAudio();statusText.textContent='';start();el('mic').hidden=false}};
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();const text=input.value.trim();if(!text||busy)return;
+ stopAudio();busy=true;el('reset').disabled=el('send').disabled=input.disabled=true;
+ el('mic').hidden=true;statusText.textContent='Checking the practice calendar…';
+ let done=false;
+ try{
+  const r=await fetch('/practice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:[...turns,text]})});
+  if(!r.ok)throw Error();
+  const data=await r.json();turns.push(text);bubble(text,'user');input.value='';
+  bubble(data.reply+(data.reference?' Reference '+data.reference+'.':''));
+  done=data.complete||turns.length>=12;
+  choices(done?[]:data.stage==='confirming'?['Yes','Change the time']:['Tomorrow','3 pm']);
+  statusText.textContent=done?'Start over to try another booking.':'';
+ }catch{statusText.textContent='Unable to check the slot. Please retry.'}
+ finally{busy=false;el('reset').disabled=false;input.disabled=el('send').disabled=el('mic').hidden=done}
+};
+</script></body></html>

@@ -223,3 +223,9 @@ tests/                      Test suite
 ## Developer
 
 **R Broukrutha** — B.Tech student, Gokaraju Rangaraju Institute of Engineering & Technology (GRIET)
+
+## Browser practice on Vercel
+
+[Try Voice Desk](https://broukrutha-voice-agent.vercel.app). Select **Speak**, review the transcript and press **Send**. **Listen** reads the latest reply. Browser speech support varies by device and may involve the browser vendor's servers. Use fictional details.
+
+Vercel serves a restricted appointment demo using the same booking dialog and an isolated in-memory calendar. Each request replays up to 12 turns. References are illustrative. The public app does not expose outbound calls, uploads, the full console or a real calendar. Run the full stack locally using the instructions above for LiveKit, Vobiz, Sarvam and Cal.com. For local practice only, set `VOICE_PRACTICE=1` before starting Uvicorn.
