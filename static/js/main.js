@@ -384,7 +384,7 @@ function handleSocketMessage(message) {
       break;
     case 'noise':
       finishTurn();
-      if (handsFree?.active) $('dock-hint').textContent = 'I missed that. Please say it again.';
+      if (handsFree?.active) $('dock-hint').textContent = 'Please repeat that. For short replies, choose your language in Session.';
       else toast(message.message || 'That was hard to make out. Please try again.');
       break;
     case 'text_chunk':
@@ -1475,6 +1475,12 @@ function boot() {
   if (!/Mac|iPhone|iPad/.test(navigator.platform)) $('palette-kbd').textContent = 'Ctrl K';
   else $('palette-kbd').textContent = '⌘K';
   setContent($('meter'), Array.from({ length: METER_BARS }, () => el('i')));
+  const language = $('language-select');
+  const savedLanguage = storage.get(localStorage, 'voiceLanguage');
+  if (Array.from(language.options).some(option => option.value === savedLanguage)) {
+    language.value = savedLanguage;
+  }
+  language.addEventListener('change', () => storage.set(localStorage, 'voiceLanguage', language.value));
   wireEvents();
   setVoiceMode(state.voiceMode === 'ptt' ? 'ptt' : 'handsfree');
   initBookingDate();

@@ -70,9 +70,11 @@ export class TurnDetector {
     const frames = this.voiced >= 3 ? this.frames.slice(0, this.frames.length - Math.max(0, this.quiet - 7)) : null;
     // A short word can arrive immediately after activation. Give the recognizer
     // enough context without dropping the turn at the 300 ms transport guard.
-    if (frames && frames.length < 30) {
+    if (frames && frames.length < 50) {
       const silence = new Float32Array(frame.length);
-      while (frames.length < 30) frames.unshift(silence);
+      // Pad in memory, never wait another second for real microphone input.
+      while (frames.length < 35) frames.unshift(silence);
+      while (frames.length < 50) frames.push(silence);
     }
     this.reset();
     return { frames };

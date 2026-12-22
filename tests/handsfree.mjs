@@ -15,7 +15,8 @@ test('idle buffer stays bounded, quiet voice survives and the WAV length is accu
   assert.equal(feed(d, 12, 0.014)[0].start, true);
   const [{ frames }] = feed(d, 20, 0);
   const clip = wavClip(frames, 48000);
-  assert.ok(clip.durationMs <= 750);
+  assert.equal(clip.durationMs, 1000);
+  assert.ok(frames.slice(-15).every(frame => frame.every(x => x === 0)));
   const wav = new DataView(await clip.blob.arrayBuffer());
   assert.equal(wav.getUint32(24, true), 16000);
   assert.equal(wav.byteLength, 44 + 32 * clip.durationMs);
@@ -54,7 +55,7 @@ test('a 60 ms word at startup gets padding and bounded gain', async () => {
     let event;
     for (let i=0; i<20; i++) event = d.push(silence, false, true);
     const clip = wavClip(event.frames, rate);
-    assert.equal(clip.durationMs, 600);
+    assert.equal(clip.durationMs, 1000);
     const samples = new Int16Array(await clip.blob.arrayBuffer(),44);
     assert.ok(Math.max(...samples) > 1500);
   }
