@@ -33,3 +33,6 @@ livekit-agents>=1.4,<2.0
 livekit-api>=1.0,<2.0
 livekit-plugins-openai>=1.4,<2.0
 livekit-plugins-sarvam>=1.4,<2.0
+
+# Shared hosted knowledge and call records
+psycopg[binary]>=3.2,<4

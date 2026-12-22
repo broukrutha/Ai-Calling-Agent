@@ -295,6 +295,8 @@ The server checks its configuration at start-up and refuses to run with unsafe p
    python telephony_vobiz.py start
    ```
 
+For a Vercel console, run only the worker on an always-on host using `docker compose --profile telephony up -d --build telephony`. Supply the same `VOICE_DATABASE_URL`, provider keys, LiveKit credentials and trunk ID to the worker through its private `.env`. Set LiveKit credentials and the trunk ID in Vercel Production and redeploy.
+
 5. Place a call from the console's **Calls** page, or from the command line:
 
    ```bash
