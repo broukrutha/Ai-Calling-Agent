@@ -12,6 +12,7 @@ instead of discovering it in the middle of a phone call.
 from __future__ import annotations
 
 import os
+import tempfile
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -79,7 +80,7 @@ _sanitize_dead_local_proxy_env()
 
 
 # ── Runtime ──────────────────────────────────────────────────────────────────
-APP_ENV: str = _env_str("APP_ENV", "development").lower()   # development | production
+APP_ENV: str = _env_str("APP_ENV", "production" if os.getenv("VERCEL") else "development").lower()   # development | production
 IS_PRODUCTION: bool = APP_ENV == "production"
 LOG_LEVEL: str = _env_str("LOG_LEVEL", "INFO").upper()
 LOG_FORMAT: str = _env_str("LOG_FORMAT", "json" if IS_PRODUCTION else "text").lower()
@@ -198,7 +199,7 @@ OFFICE_START_HOUR: int = _env_int("OFFICE_START_HOUR", 9)
 OFFICE_END_HOUR: int = _env_int("OFFICE_END_HOUR", 19)      # exclusive: last slot starts before this
 BOOKING_MAX_DAYS_AHEAD: int = _env_int("BOOKING_MAX_DAYS_AHEAD", 90)
 BOOKING_SESSION_TTL_SEC: int = _env_int("BOOKING_SESSION_TTL_SEC", 600)
-BOOKINGS_DB_PATH: str = _env_str("BOOKINGS_DB_PATH", "./bookings.db")
+BOOKINGS_DB_PATH: str = _env_str("BOOKINGS_DB_PATH", os.path.join(tempfile.gettempdir(), "bookings.db") if os.getenv("VERCEL") else "./bookings.db")
 
 # ── LiveKit + Vobiz telephony ────────────────────────────────────────────────
 LIVEKIT_URL: str = _env_str("LIVEKIT_URL")

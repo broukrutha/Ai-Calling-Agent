@@ -9,33 +9,33 @@ Run a single process: conversation state and rate limits are kept in memory.
 
 import os
 
+import uvicorn
 from fastapi import FastAPI
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+from voice_agent import config
+from voice_agent.server import create_app
+from voice_agent.server.routes import relay
 
-if os.environ.get("VERCEL") or os.environ.get("VOICE_PRACTICE") == "1":
-    from voice_agent.practice import router
-
-    app.include_router(router)
-else:
-    from voice_agent import config
-    from voice_agent.server import create_app
-
-    try:
-        app = create_app()
-    except config.ConfigError as exc:
-        raise SystemExit(f"Cannot start: {exc}") from None
+# Vercel discovers the FastAPI object statically. Keep the same routes and
+# lifecycle for the local CLI, which serves the factory result directly.
+app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+try:
+    console = create_app()
+    if os.getenv("RELAY_VOICE_TOKEN"):
+        console.include_router(relay.router)
+    if os.getenv("VERCEL"):
+        app.mount("/", console)
+    else:
+        app = console
+except config.ConfigError as exc:
+    raise SystemExit(f"Cannot start: {exc}") from None
 
 
 if __name__ == "__main__":
-    import uvicorn
-
-    from voice_agent import config
-
     uvicorn.run(
         "app:app",
         host=config.SERVER_HOST,
         port=config.SERVER_PORT,
-        log_config=None,
-        access_log=False,
+        log_config=None,        # logging is configured by the application
+        access_log=False,       # requests are logged once, with a request id
     )

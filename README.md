@@ -224,8 +224,10 @@ tests/                      Test suite
 
 **R Broukrutha** — B.Tech student, Gokaraju Rangaraju Institute of Engineering & Technology (GRIET)
 
-## Browser practice on Vercel
+## Vercel deployment
 
-[Try Voice Desk](https://broukrutha-voice-agent.vercel.app). Select **Speak**, review the transcript and press **Send**. **Listen** reads the latest reply. Browser speech support varies by device and may involve the browser vendor's servers. Use fictional details.
+[Open the Calling Agent Console](https://broukrutha-voice-agent.vercel.app). The deployment serves the same static files and FastAPI routes as the local console. Set a private `ADMIN_API_TOKEN` of at least 24 random characters and enter it in Settings for management actions. Keep all provider credentials on the server.
 
-Vercel serves a restricted appointment demo using the same booking dialog and an isolated in-memory calendar. Each request replays up to 12 turns. References are illustrative. The public app does not expose outbound calls, uploads, the full console or a real calendar. Run the full stack locally using the instructions above for LiveKit, Vobiz, Sarvam and Cal.com. For local practice only, set `VOICE_PRACTICE=1` before starting Uvicorn.
+Vercel uses the web dependencies in `pyproject.toml`. Local installations still use `requirements.txt`. The serverless profile has temporary SQLite storage and excludes local Chroma embeddings and the resident LiveKit worker. Use the full installation with persistent storage for document indexing, real appointment records and telephony. Voice and model requests require configured providers. Check `/health` for available services.
+
+The optional Relay connector authenticates `POST /relay/transcribe` with a separate server-side `RELAY_VOICE_TOKEN`. Set the same random value on both services and configure `SARVAM_API_KEY` on the calling agent. Requests contain a short WebM recording and language code. This endpoint only returns text and cannot place calls or change a delivery.
