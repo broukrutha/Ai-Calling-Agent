@@ -6,15 +6,17 @@
   <title>Calling Agent Console</title>
   <meta name="description" content="Operate your AI calling agent: live conversations, knowledge base, appointments, calls, monitoring and evaluation." />
   <meta name="color-scheme" content="light dark" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235757e2'/%3E%3Cpath d='M9 13v6M13 9v14M17 12v8M21 10v12M25 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ea6429'/%3E%3Cpath d='M9 13v6M13 9v14M17 12v8M21 10v12M25 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="preload" href="/static/fonts/inter-latin-opsz.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/fonts/geist-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
   <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/sky.css" />
 </head>
 <body>
 
 <svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-sound" viewBox="0 0 38 38"><path d="M3 17v6M9 10v18M15 4v26M21 12v22M27 7v19M33 15v7" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="4.2"/></symbol>
   <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 2h13v-4M8 7h7M8 11h5"/></symbol>
@@ -46,14 +48,50 @@
   <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></symbol>
 </svg>
 
-<div class="shell">
+<div id="view-home" data-title="Home" data-subtitle="" class="welcome">
+  <div class="horizon">
+    <canvas id="tide" aria-hidden="true"></canvas>
+    <header class="sky-nav">
+      <a href="#home" class="wordmark" aria-label="Calling Agent home"><svg aria-hidden="true" viewBox="0 0 38 38"><use href="#i-sound"/></svg>Calling Agent</a>
+      <nav aria-label="Shortcuts">
+        <a href="#playground">Playground</a>
+        <a href="#knowledge">Knowledge base</a>
+        <a href="#appointments">Appointments</a>
+      </nav>
+      <a class="sky-dashboard" href="#overview">Dashboard <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    </header>
+    <main class="intro">
+      <div class="emblem" aria-hidden="true">
+        <div class="halo"></div>
+        <div class="sun"><span class="sound"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
+      </div>
+      <h1>A voice that <em>listens.</em></h1>
+      <p>Ask questions, find answers and book appointments<br class="wide-break"> with an AI assistant that speaks your language.</p>
+      <div class="sky-actions">
+        <button type="button" id="talk-now"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mic"/></svg>Start talking</button>
+        <button type="button" id="chat-now"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-12.8 8.2L3 21l1.4-5A9 9 0 1 1 21 11.5Z"/><path d="M8 10h8m-8 4h5"/></svg>Open chat</button>
+      </div>
+      <label class="sky-language">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+        <span id="lang-name">Auto-detect language</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        <select id="sky-lang" aria-label="Conversation language"></select>
+      </label>
+    </main>
+    <button id="animate-sky" type="button" aria-label="Pause animation" title="Pause animation">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+    </button>
+  </div>
+</div>
+
+<div class="shell" hidden>
 
   <aside class="sidebar" id="sidebar" aria-label="Main">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    <a class="brand" href="#home" aria-label="Calling Agent home">
+      <svg class="mini-mark" aria-hidden="true" viewBox="0 0 38 38"><use href="#i-sound"/></svg>
       <span class="brand-name">Calling Agent</span>
       <span class="brand-version" id="app-version"></span>
-    </div>
+    </a>
 
     <button class="search-trigger" type="button" data-action="open-palette">
       <svg class="icon"><use href="#i-search"/></svg><span>Search or jump to…</span><kbd id="palette-kbd">Ctrl K</kbd>
@@ -87,7 +125,7 @@
     <header class="topbar">
       <button class="icon-btn menu-btn" type="button" data-action="open-nav" aria-label="Open navigation"><svg class="icon"><use href="#i-menu"/></svg></button>
       <nav class="crumbs" aria-label="Breadcrumb">
-        <span class="crumb-root">Calling Agent</span>
+        <a class="crumb-root" href="#home">Calling Agent</a>
         <svg class="icon crumb-sep" aria-hidden="true"><use href="#i-chevron"/></svg>
         <span class="crumb-page" id="crumb" aria-current="page">Overview</span>
       </nav>
@@ -138,7 +176,7 @@
       </section>
 
       <!-- ═══════════ Playground ═══════════ -->
-      <section class="view" id="view-playground" data-title="Playground" data-subtitle="Talk or type to the agent exactly as a caller would, and inspect every turn." hidden>
+      <section class="view" id="view-playground" data-title="Playground" data-subtitle="Speak or type to your assistant." hidden>
         <div class="grid-chat">
           <div class="panel chat">
             <div class="panel-head">
@@ -154,13 +192,16 @@
 
             <div class="transcript" id="conversation" role="log" aria-live="polite" aria-label="Conversation">
               <div class="empty" id="chat-empty">
-                <div class="empty-orb aurora" aria-hidden="true"><span class="aurora-glow"></span><span class="aurora-core"></span></div>
-                <p class="empty-title">Start a conversation</p>
-                <p class="empty-text">Speak or type. The agent answers from your knowledge base and can book or cancel appointments.</p>
+                <div class="studio-orb" aria-hidden="true">
+                  <div class="halo"></div>
+                  <div class="sun"><span class="sound" id="studio-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
+                </div>
+                <p class="empty-title" id="welcome-text">How can I help?</p>
+                <p class="empty-text">Ask about your documents or find a time to meet.</p>
                 <div class="suggestions">
-                  <button class="chip" type="button" data-action="suggest">What are your opening hours?</button>
-                  <button class="chip" type="button" data-action="suggest">How much does a teeth cleaning cost?</button>
-                  <button class="chip" type="button" data-action="suggest">Book an appointment next Monday at 2 PM</button>
+                  <button class="chip" type="button" data-action="suggest">What can you help me with?</button>
+                  <button class="chip" type="button" data-action="suggest">Show me available times tomorrow</button>
+                  <button class="chip" type="button" data-action="suggest">Book an appointment</button>
                 </div>
               </div>
             </div>
@@ -532,6 +573,7 @@
 
 <div class="toasts" id="toast-container" role="status" aria-live="polite"></div>
 
+<script src="/static/vendor/gsap.min.js"></script>
 <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

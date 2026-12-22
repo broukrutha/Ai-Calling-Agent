@@ -1,3 +1,4 @@
+if (location.hash && location.hash !== '#home') document.documentElement.classList.add('opening-console');
 // Applied before first paint so the page never flashes the wrong theme.
 (function () {
   try {

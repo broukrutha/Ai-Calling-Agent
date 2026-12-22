@@ -432,3 +432,9 @@ node tests/voice_matrix.mjs /tmp/words
 ```
 
 The matrix generates 20 short phrases across English, Hindi, Tamil and Telugu at three speeds, four volumes, three noise levels and two starting offsets. It checks for exactly one transportable clip per input, plus 180 negative controls for noise and clicks. This measures capture and segmentation. Transcription quality and real microphone performance require separate checks.
+
+### Browser interface
+
+The home page opens voice and text conversations directly. Dashboard opens the operations console. Existing links such as `/#playground`, `/#knowledge` and `/#overview` still work. The microphone starts only after user interaction. The home page has a motion toggle and follows the system reduced-motion preference.
+
+The local GSAP 3.15.1 distribution in `static/vendor` powers transitions and the voice emblem under the [GSAP standard license](https://gsap.com/standard-license/). The wave artwork is drawn locally using Canvas. The UI needs no external script CDN or JavaScript build step.

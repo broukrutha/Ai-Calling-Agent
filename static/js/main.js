@@ -10,6 +10,7 @@ import {
   formatTime, formatTimestamp, icon, inr, localISODate, onLockChange, parseTimestamp, pct, pill, plural,
   relativeTime, setContent, show, skeleton, storage, toast,
 } from './dom.js';
+import { sky, enterView } from './sky.js';
 import { barChart, lineChart, sparkline } from './charts.js';
 import { HandsFree, Microphone, Speaker, blobToBase64 } from './voice.js';
 
@@ -47,6 +48,7 @@ let handsFree = null;
 // ═════════════════════════════════════════════════════════════════════════════
 
 const VIEWS = {
+  home: () => {},
   overview: () => loadOverview(),
   playground: () => checkHealth(),
   knowledge: () => loadSources(),
@@ -57,7 +59,12 @@ const VIEWS = {
 };
 
 function showView(name) {
-  const view = VIEWS[name] ? name : 'overview';
+  document.documentElement.classList.remove('opening-console');
+  const view = Object.hasOwn(VIEWS, name) ? name : 'home';
+  const home = view === 'home';
+  show($('view-home'), home);
+  show(document.querySelector('.shell'), !home);
+  sky(home);
   const changed = view !== state.view;
   if (changed && state.view === 'playground') stopVoice();
   state.view = view;
@@ -69,6 +76,7 @@ function showView(name) {
       section.classList.remove('entering');
       void section.offsetWidth;          // restart the entrance animation
       section.classList.add('entering');
+      enterView(section);
     }
   });
   document.querySelectorAll('.nav-item[data-view]').forEach((link) => {
@@ -84,6 +92,7 @@ function showView(name) {
   closeNav();
   if (changed) $('main').scrollTo({ top: 0 });
   clearInterval(state.pollTimer);
+  if (!home && !socketReady()) connectWebSocket();
   VIEWS[view]();
 }
 
@@ -555,6 +564,9 @@ const VOICE_TEXT = {
 
 function setVoiceState(next) {
   state.voiceState = next;
+  $('welcome-text').textContent = ({
+    listening: 'I’m listening', hearing: 'Go on, I’m listening', recording: 'Recording…', thinking: 'One moment…',
+  })[next] || 'How can I help?';
   const dock = $('voice-dock');
   dock.dataset.state = next;
   const live = handsFree?.active || mic.recording;
@@ -690,6 +702,7 @@ function stopVoice() {
   handsFree = null;
   if (mic.recording) mic.discard();
   mic.stop();
+  for (const bar of $('studio-bars').children) bar.style.transform = '';
   setVoiceState(speaker.speaking ? 'speaking' : 'idle');
 }
 
@@ -699,9 +712,16 @@ function startMeter() {
   cancelAnimationFrame(meterFrame);
   const bars = $('meter').children;
   const glow = $('orb-glow');
+  const studio = $('studio-bars').children;
   const draw = () => {
     const level = speaker.speaking ? speaker.level() : mic.open ? mic.level() : 0;
     const scaled = Math.min(level * 9, 1);
+    if (!$('chat-empty').hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      for (let i = 0; i < studio.length; i++) {
+        const pulse = Math.abs(Math.sin(i*.78 + performance.now()*.007));
+        studio[i].style.transform = `scaleY(${.77 + pulse*scaled*.68})`;
+      }
+    }
     glow.style.transform = `scale(${1 + scaled * 0.55})`;
     glow.style.opacity = String(0.25 + scaled * 0.6);
     for (let i = 0; i < bars.length; i += 1) {
@@ -1484,9 +1504,33 @@ function boot() {
   wireEvents();
   setVoiceMode(state.voiceMode === 'ptt' ? 'ptt' : 'handsfree');
   initBookingDate();
-  connectWebSocket();
-  showView(location.hash.slice(1) || 'overview');
-  setInterval(() => { if (state.view === 'overview') loadOverview(); else if (state.view === 'monitoring') loadMonitoring(); else checkHealth(); }, 60000);
+  const picker = $('sky-lang');
+  for (const option of language.options) picker.add(new Option(option.value === 'unknown' ? 'Auto-detect language' : option.text, option.value));
+  function syncLanguage() {
+    picker.value = language.value;
+    $('lang-name').textContent = picker.selectedOptions[0].text;
+  }
+  syncLanguage();
+  language.addEventListener('change', syncLanguage);
+  picker.addEventListener('change', () => {
+    language.value = picker.value;
+    language.dispatchEvent(new Event('change'));
+  });
+  function openConversation() {
+    history.pushState(null, '', '#playground');
+    showView('playground');
+  }
+  $('talk-now').addEventListener('click', () => {
+    openConversation();
+    setVoiceMode('handsfree');
+    toggleVoice();
+  });
+  $('chat-now').addEventListener('click', () => {
+    openConversation();
+    $('text-input').focus({ preventScroll: true });
+  });
+  showView(location.hash.slice(1));
+  setInterval(() => { if (state.view === 'home') return; if (state.view === 'overview') loadOverview(); else if (state.view === 'monitoring') loadMonitoring(); else checkHealth(); }, 60000);
 }
 
 boot();
