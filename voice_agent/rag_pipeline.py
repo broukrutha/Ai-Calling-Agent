@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import threading
 import time
@@ -104,13 +105,23 @@ class Retrieval:
     query: str = ""                 # the text actually searched
     latency_ms: float = 0.0
     followup: bool = False
+    console_help: bool = False
 
     @property
     def context(self) -> str:
+        if self.console_help:
+            from voice_agent.hosted_search import GUIDE
+
+            return (
+                f"[Source: Console help] {GUIDE} The document index is unavailable. "
+                "Business-specific prices, policies, services and contact details are unknown."
+            )
         return "\n\n".join(f"[{number}] {passage.text}" for number, passage in enumerate(self.passages, start=1))
 
     @property
     def sources(self) -> list[str]:
+        if self.console_help:
+            return ["Console help"]
         return list(dict.fromkeys(passage.source for passage in self.passages))
 
     @property
@@ -288,7 +299,8 @@ class RAGPipeline:
     ) -> Retrieval:
         """Passages relevant to ``query`` (and, for follow-ups, the previous turn)."""
         if not self.vs.is_available():
-            return Retrieval(query=query)
+            # Keep hosted guidance separate from indexed chunks and citations.
+            return Retrieval(query=query, console_help=os.getenv("VERCEL") == "1")
         started = time.perf_counter()
         passages, searched, followup = await asyncio.to_thread(self.retriever.search, query, history, k)
         elapsed = (time.perf_counter() - started) * 1000
