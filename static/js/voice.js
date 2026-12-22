@@ -1,3 +1,4 @@
+import { TurnDetector, wavClip } from './turns.js';
 /**
  * Voice I/O for the playground.
  *
@@ -128,6 +129,7 @@ export class Microphone {
     });
     const Context = window.AudioContext || window.webkitAudioContext;
     this.ctx = new Context();
+    await this.ctx.resume();
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 1024;
     this.samples = new Float32Array(this.analyser.fftSize);
@@ -141,8 +143,8 @@ export class Microphone {
   record() {
     const mimeType = MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) || '';
     this.recorder = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined);
-    this.chunks = [];
-    this.recorder.addEventListener('dataavailable', (event) => { if (event.data.size) this.chunks.push(event.data); });
+    const chunks = this.recorder.chunks = [];
+    this.recorder.addEventListener('dataavailable', (event) => { if (event.data.size) chunks.push(event.data); });
     this.recorder.start(250);
     this.startedAt = performance.now();
   }
@@ -156,7 +158,7 @@ export class Microphone {
     return new Promise((resolve) => {
       recorder.addEventListener('stop', () => {
         const mimeType = (recorder.mimeType || 'audio/webm').split(';')[0];
-        resolve(this.chunks.length ? { blob: new Blob(this.chunks, { type: mimeType }), mimeType, durationMs } : null);
+        resolve(recorder.chunks.length ? { blob: new Blob(recorder.chunks, { type: mimeType }), mimeType, durationMs } : null);
       }, { once: true });
       recorder.stop();
     });
@@ -178,89 +180,66 @@ export class Microphone {
   }
 }
 
-/** Silence that ends an utterance. Shorter replies sooner; too short cuts people off mid-pause. */
-const END_OF_SPEECH_MS = 600;
-
-/**
- * Hands-free conversation: listens continuously, detects the start and end of
- * each utterance, and hands finished recordings to ``onUtterance``.
- */
 export class HandsFree {
-  constructor(mic, speaker, { onUtterance, onState, onBargeIn, bargeIn = () => true }) {
+  constructor(mic, speaker, callbacks) {
     this.mic = mic;
     this.speaker = speaker;
-    this.onUtterance = onUtterance;
-    this.onState = onState;
-    this.onBargeIn = onBargeIn;
-    this.bargeIn = bargeIn;
-    this.timer = null;
-    this.reset();
+    Object.assign(this, callbacks);
+    this.active = false;
+    this.detector = new TurnDetector();
   }
-
-  reset() {
-    this.noiseFloor = 0.01;
-    this.above = 0;
-    this.below = 0;
-    this.inSpeech = false;
-    this.speechStarted = 0;
-  }
-
-  get active() { return this.timer !== null; }
 
   async start() {
-    await this.mic.start();
-    this.reset();
-    this.mic.record();
+    this.active = true;
+    const ctx = this.mic.ctx;
+    const consume = (frame) => {
+      if (!this.active) return;
+      const event = this.detector.push(frame, this.speaker.speaking, this.bargeIn(), this.speaker.level());
+      if (!event) return;
+      if (event.start) {
+        this.onBargeIn();
+        this.onState('hearing');
+      } else if (event.frames) this.onUtterance(wavClip(event.frames, ctx.sampleRate));
+      else this.onState('listening');
+    };
+    try {
+      await ctx.audioWorklet.addModule(new URL('./capture.js', import.meta.url));
+      if (!this.active) return;
+      this.node = new AudioWorkletNode(ctx, 'voice-capture');
+      this.node.port.onmessage = ({ data }) => consume(data);
+    } catch {
+      if (!this.active) return;
+      // Compatibility path for browsers without AudioWorklet support.
+      this.node = ctx.createScriptProcessor(1024, 1, 1);
+      let frame = new Float32Array(Math.round(ctx.sampleRate / 50));
+      let pos = 0;
+      this.node.onaudioprocess = ({ inputBuffer }) => {
+        for (const sample of inputBuffer.getChannelData(0)) {
+          frame[pos++] = sample;
+          if (pos === frame.length) {
+            consume(frame);
+            frame = new Float32Array(frame.length);
+            pos = 0;
+          }
+        }
+      };
+    }
+    const high = ctx.createBiquadFilter();
+    high.type = 'highpass';
+    high.frequency.value = 105;
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 7000;
+    this.mic.analyser.connect(high).connect(low).connect(this.node).connect(ctx.destination);
     this.onState('listening');
-    this.timer = setInterval(() => this.tick(), 50);
   }
 
   stop() {
-    clearInterval(this.timer);
-    this.timer = null;
-    this.mic.discard();
+    this.active = false;
+    this.node?.disconnect();
+    this.node?.port?.close();
+    this.detector.reset();
     this.onState('idle');
-  }
-
-  tick() {
-    const level = this.mic.level();
-    const agentTalking = this.speaker.speaking;
-    if (!this.inSpeech) this.noiseFloor = this.noiseFloor * 0.97 + Math.min(level, 0.05) * 0.03;
-    // Speaking over the agent needs a clearly louder voice than its echo.
-    const threshold = agentTalking ? Math.max(this.noiseFloor * 5, 0.06) : Math.max(this.noiseFloor * 3, 0.018);
-    const now = performance.now();
-
-    if (!this.inSpeech) {
-      this.above = level > threshold ? this.above + 50 : 0;
-      if (this.above >= (agentTalking ? 250 : 150)) {
-        if (agentTalking && !this.bargeIn()) { this.above = 0; return; }
-        this.inSpeech = true;
-        this.below = 0;
-        this.speechStarted = now;
-        if (agentTalking) this.onBargeIn();
-        this.onState('hearing');
-        return;
-      }
-      // Keep idle recordings short so uploads never carry long silences.
-      if (now - this.mic.startedAt > 8000) {
-        this.mic.discard();
-        this.mic.record();
-      }
-      return;
-    }
-
-    this.below = level < threshold * 0.8 ? this.below + 50 : 0;
-    const spoken = now - this.speechStarted;
-    if ((this.below >= END_OF_SPEECH_MS && spoken >= 350) || spoken > 30000) this.finishUtterance();
-  }
-
-  async finishUtterance() {
-    this.inSpeech = false;
-    this.above = 0;
-    const clip = await this.mic.finish();
-    if (this.active) this.mic.record();
-    if (clip && clip.durationMs > 400) this.onUtterance(clip);
-    else if (this.active) this.onState('listening');
   }
 }
 

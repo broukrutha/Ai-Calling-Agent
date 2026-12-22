@@ -35,6 +35,7 @@ import json
 import logging
 import re
 import uuid
+from contextvars import ContextVar
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -47,6 +48,8 @@ from voice_agent.server.security import allow, websocket_origin_allowed
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+# Each concurrent turn keeps its own id, including while cancellation unwinds.
+_turn_id: ContextVar[int | None] = ContextVar("voice_turn", default=None)
 
 _LANGUAGE_RE = re.compile(r"^(unknown|[a-z]{2,3}-IN)$")
 _FORMAT_RE = re.compile(r"^[a-z0-9/;=. -]{1,60}$")
@@ -55,6 +58,8 @@ _MAX_MESSAGE_CHARS = config.MAX_AUDIO_BYTES * 4 // 3 + 4096
 
 
 async def _send(websocket: WebSocket, **payload) -> None:
+    if _turn_id.get() is not None:
+        payload["turn_id"] = _turn_id.get()
     await websocket.send_text(json.dumps(payload, ensure_ascii=False))
 
 
@@ -123,6 +128,9 @@ async def voice_websocket(websocket: WebSocket) -> None:
 
 
 async def _run_turn(websocket: WebSocket, services, session: ConversationSession, kind: str, message: dict) -> None:
+    turn = message.get("turn_id")
+    if type(turn) is int and 0 <= turn < 2**53:
+        _turn_id.set(turn)
     try:
         agent = services.agent
         if kind == "query":
