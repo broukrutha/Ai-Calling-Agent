@@ -197,6 +197,7 @@ CHUNK_SIZE: int = _env_int("CHUNK_SIZE", 600)
 CHUNK_OVERLAP: int = _env_int("CHUNK_OVERLAP", 80)       # only when one paragraph exceeds a chunk
 # "hybrid" (embeddings + BM25 keywords) or "dense" (embeddings only).
 RETRIEVAL_MODE: str = _env_str("RETRIEVAL_MODE", "hybrid").lower()
+QUERY_TYPO_REPAIR: bool = _env_bool("QUERY_TYPO_REPAIR", True)
 TOP_K_RETRIEVAL: int = _env_int("TOP_K_RETRIEVAL", 3)    # passages handed to the LLM
 RETRIEVAL_CANDIDATES: int = _env_int("RETRIEVAL_CANDIDATES", 20)  # depth of each ranking before fusion
 # Bonus, in cosine-similarity units, for a passage matching all of the question's
