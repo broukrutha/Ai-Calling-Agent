@@ -301,6 +301,9 @@ async def create_booking(
         )
         ref_code = saved["ref_code"]
     except Exception:
+        if is_mock_mode():
+            logger.exception("Could not save the mock booking")
+            return _failure("I couldn't save the demo appointment. Please try again.", "provider_error")
         # The appointment exists on the calendar; a local bookkeeping failure
         # must not turn a successful booking into an error for the caller.
         logger.exception("Booking %s created but could not be saved locally", booking_uid)
@@ -316,7 +319,10 @@ async def create_booking(
         "ref_code": ref_code,
         "error_code": None,
         "mock": is_mock_mode(),
-        "message": f"Appointment confirmed for {spoken_when}.",
+        "message": (
+            f"Demo appointment booked for {spoken_when}. No real slot was reserved or email sent."
+            if is_mock_mode() else f"Appointment confirmed for {spoken_when}."
+        ),
     }
 
 

@@ -73,6 +73,11 @@ class PhoneAssistant(Agent):
     def __init__(self, greeting: str) -> None:
         super().__init__(instructions=tools.build_instructions())
         self._greeting = greeting
+        self._confirmation = tools.PhoneConfirmation()
+
+    async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        # Consent comes from the completed speech transcript, never an LLM argument.
+        self._confirmation.hear(new_message.text_content or "")
 
     async def on_enter(self) -> None:
         await self.session.say(self._greeting, allow_interruptions=True)
@@ -97,7 +102,7 @@ class PhoneAssistant(Agent):
 
     @function_tool
     async def book_appointment(self, context: RunContext, date: str, time: str, name: str, email: str) -> str:
-        """Book an appointment. Call only after the caller has confirmed every detail.
+        """Prepare a booking. Repeat unchanged after the caller confirms the readback.
 
         Args:
             date: Appointment day as YYYY-MM-DD.
@@ -105,16 +110,16 @@ class PhoneAssistant(Agent):
             name: The caller's full name.
             email: The caller's email address, for example rahul@gmail.com.
         """
-        return await tools.book_appointment(date, time, name, email)
+        return await tools.book_appointment(date, time, name, email, confirmation=self._confirmation)
 
     @function_tool
     async def cancel_appointment(self, context: RunContext, reference_number: str) -> str:
-        """Cancel an appointment. Call only after the caller has confirmed they want to cancel.
+        """Prepare cancellation. Repeat unchanged after the caller confirms cancellation.
 
         Args:
             reference_number: The six digit reference number given when the appointment was booked.
         """
-        return await tools.cancel_appointment(reference_number)
+        return await tools.cancel_appointment(reference_number, confirmation=self._confirmation)
 
     @function_tool
     async def end_call(self, context: RunContext) -> str:

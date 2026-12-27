@@ -61,6 +61,8 @@ _CANCEL_PHRASES = (
 def is_cancel_intent(text: str) -> bool:
     """True when the user wants to cancel an existing appointment."""
     tokens = set(_tokens(text))
+    if tokens & {"policy", "fee", "fees", "charges", "refund", "rules"} and not tokens & {"please", "want", "need"}:
+        return False
     if tokens & _CANCEL_VERBS and tokens & _CANCEL_OBJECTS:
         return True
     return _has_phrase(_norm(text), _CANCEL_PHRASES)
@@ -108,7 +110,7 @@ _YES_PHRASES = (
 _NOT_A_NO = ("no problem", "no worries", "no issue", "no issues")
 
 
-def classify_confirmation(text: str) -> bool | None:
+def classify_confirmation(text: str, *, committing: bool = False, cancelling: bool = False) -> bool | None:
     """
     Interpret a reply to a yes/no question.
 
@@ -119,8 +121,23 @@ def classify_confirmation(text: str) -> bool | None:
     for phrase in _NOT_A_NO:
         norm = norm.replace(f" {phrase} ", " ")
     tokens = set(norm.split())
+    # "Yes, cancel it" applies only at a cancellation prompt. In a booking
+    # confirmation, "cancel" must still stop the transaction.
+    if cancelling and norm.strip() in {"yes cancel it", "yes please cancel it", "yes cancel my appointment"}:
+        return True
     if tokens & _NO_TOKENS or _has_phrase(norm, _NO_PHRASES):
         return False
+    if committing:
+        # Match the entire reply. "Please", "is that right?" or "yes, but
+        # change the time" must never authorise a calendar write.
+        if "?" in text:
+            return None
+        for phrase in _YES_PHRASES:
+            if cancelling and phrase == "book it":
+                continue
+            norm = norm.replace(f" {phrase} ", " yes ")
+        words = set(norm.split()) - {"please", "thank", "you", "thanks"}
+        return True if words and words <= _YES_TOKENS else None
     if tokens & _YES_TOKENS or _has_phrase(norm, _YES_PHRASES):
         return True
     return None
@@ -128,6 +145,17 @@ def classify_confirmation(text: str) -> bool | None:
 
 _ABORT_TOKENS = frozenset({"cancel", "stop", "abort", "quit", "nevermind", "exit"})
 _ABORT_PHRASES = ("never mind", "forget it", "no thanks", "no thank you", "leave it", "not now")
+
+
+def is_booking_command(text: str) -> bool:
+    """Only a direct request may create an appointment through the one-shot API."""
+    norm = _norm(text).strip()
+    return (
+        norm.removeprefix("please ").startswith(("book ", "schedule ", "reserve "))
+        and "?" not in text
+        and classify_confirmation(text) is not False
+        and not set(norm.split()) & {"if", "unless", "maybe", "or", "instead", "except", "but"}
+    )
 
 
 def is_abort(text: str) -> bool:

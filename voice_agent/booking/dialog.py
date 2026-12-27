@@ -106,7 +106,7 @@ async def handle_booking_query(
 
     Pass the conversation's :class:`BookingSession` for multi-turn use. With no
     session (REST), a throw-away one is created: the request must then carry
-    everything needed, and a known name and email count as consent to book.
+    a direct booking command and all the required details.
     """
     if session is None:
         session = BookingSession(source="api", one_shot=True)
@@ -167,7 +167,7 @@ def _confirmation_prompt(session: BookingSession) -> str:
     assert session.req_date is not None
     return (
         f"Just to confirm: {nlu.speak_time(session.req_slot)} on {nlu.speak_date(session.req_date)}, "
-        f"for {session.attendee_name}, with the confirmation going to {session.attendee_email}. "
+        f"for {session.attendee_name}, with email {session.attendee_email}. "
         "Shall I book it?"
     )
 
@@ -261,7 +261,7 @@ async def _choose_time(session: BookingSession, wanted: str, slots: list[str]) -
         return DialogResult(_confirmation_prompt(session))
     if session.attendee_name:
         session.state = State.NEED_EMAIL
-        return DialogResult(f"{when} is available. What email should I send the confirmation to?")
+        return DialogResult(f"{when} is available. What email address should I use?")
     session.state = State.NEED_NAME
     return DialogResult(f"{when} is available. May I have your name, please?")
 
@@ -270,6 +270,8 @@ async def _handle_idle(session: BookingSession, text: str) -> DialogResult:
     if nlu.is_cancel_intent(text):
         return await _start_cancel(session, text)
 
+    if session.one_shot and not nlu.is_booking_command(text):
+        return DialogResult("Nothing was booked. To book, say 'Book an appointment' with the date and time.")
     parsed = nlu.parse_booking_request(text)
     if parsed.date is None:
         session.state = State.NEED_DATE
@@ -381,7 +383,7 @@ async def _handle_need_name(session: BookingSession, text: str) -> DialogResult:
         session.state = State.CONFIRMING
         return DialogResult(_confirmation_prompt(session))
     session.state = State.NEED_EMAIL
-    return DialogResult(f"Thank you, {name}. What email should I send the confirmation to?")
+    return DialogResult(f"Thank you, {name}. What email address should I use?")
 
 
 async def _handle_need_email(session: BookingSession, text: str) -> DialogResult:
@@ -406,12 +408,21 @@ async def _handle_confirming(session: BookingSession, text: str) -> DialogResult
         session.attendee_email = corrected_email     # "no, it's rahul.s@gmail.com"
         return DialogResult(_confirmation_prompt(session))
 
-    answer = nlu.classify_confirmation(text)
+    answer = nlu.classify_confirmation(text, committing=True)
     if answer:
         return await _do_booking(session)
 
-    if answer is False:
-        tokens = set(text.lower().replace(",", " ").split())
+    # A revised date/time is a new proposal, even when prefixed with "yes".
+    if answer is None:
+        parsed = nlu.parse_booking_request(text)
+        if parsed.date or parsed.time:
+            assert session.req_date is not None
+            day = parsed.date or session.req_date
+            slot = parsed.time or _slot_to_time(session.req_slot)
+            return await _choose_date(session, day, nlu.ParsedRequest(day, slot))
+
+    tokens = set(text.lower().replace(",", " ").rstrip(".?!").split())
+    if answer is False or tokens & {"change", "correct", "different", "another", "instead"}:
         if tokens & {"email", "e-mail", "mail", "address"}:
             session.state = State.NEED_EMAIL
             return DialogResult("No problem. What's the correct email address?")
@@ -458,9 +469,7 @@ async def _do_booking(session: BookingSession) -> DialogResult:
         f" Your reference number is {nlu.speak_digits(result['ref_code'])}." if result.get("ref_code") else ""
     )
     return DialogResult(
-        f"You're all set. Your appointment is booked for {nlu.speak_time(booked_slot)} on "
-        f"{nlu.speak_date(booked_date)}, and a confirmation is on its way to {email}.{reference} "
-        "Is there anything else I can help you with?",
+        f"{result['message']}{reference} Is there anything else I can help you with?",
         completed=True,
         booking_uid=result["booking_uid"],
         ref_code=result.get("ref_code"),
@@ -520,7 +529,7 @@ async def _handle_cancel_need_ref(session: BookingSession, text: str) -> DialogR
 
 
 async def _handle_cancel_confirm(session: BookingSession, text: str) -> DialogResult:
-    answer = nlu.classify_confirmation(text)
+    answer = nlu.classify_confirmation(text, committing=True, cancelling=True)
     if answer:
         uid = session.cancel_uid
         session.reset()

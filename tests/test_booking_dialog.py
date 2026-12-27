@@ -211,3 +211,30 @@ async def test_cancel_words_alone_are_not_taken_as_a_reference():
     session = BookingSession()
     reply = await say(session, "please cancel my booking for tomorrow")
     assert session.state is State.CANCEL_NEED_REF and "reference number" in reply.text
+
+
+async def test_mixed_confirmation_rechecks_changed_time_and_waits_for_fresh_consent():
+    session = BookingSession()
+    await say(session, "book tomorrow at 2 pm", "Priya", "priya@example.com")
+    reply = await say(session, "yes, but please change it to 3 pm instead")
+    assert session.state is State.CONFIRMING and "3 PM" in reply.text
+    assert store.get_bookings() == []
+    reply = await say(session, "yes please")
+    assert reply.completed and store.get_bookings()[0]["time_ist"] == "15:00"
+    assert "Demo" in reply.text and "on its way" not in reply.text
+
+
+async def test_one_shot_does_not_treat_contact_details_as_booking_consent():
+    for query in ["Is 3 pm open tomorrow?", "Don't book tomorrow at 3 pm", "Book tomorrow at 3 pm or 5 pm"]:
+        result = await handle_booking_query(query, attendee_name="Kiran", attendee_email="ki@example.com")
+        assert not result.completed
+    assert not store.get_bookings()
+
+
+async def test_mock_calendar_does_not_confirm_when_storage_fails(monkeypatch):
+    def fail(**kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(store, "save_booking", fail)
+    reply = await _book()
+    assert not reply.completed and "couldn't save" in reply.text
