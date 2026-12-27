@@ -305,3 +305,38 @@ async def test_complete_sends_the_given_messages(monkeypatch):
     assert result.answer == '{"ok": true}'
     assert sent["messages"] == [{"role": "user", "content": "grade this"}]
     assert sent["max_tokens"] == 50 and sent["temperature"] == 0.0
+
+
+async def test_read_error_after_first_token_does_not_restart_or_report_success(monkeypatch):
+    class Interrupted(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"Partial answer"}}]}\n\n'
+            raise httpx.ReadTimeout("stream cut short")
+
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.host)
+        return httpx.Response(200, stream=Interrupted())
+
+    client = make_client(monkeypatch, handler)
+    for _ in range(2):
+        stream = client.generate_stream("hi")
+        assert await anext(stream) == "Partial answer"
+        with pytest.raises(LLMUnavailableError):
+            await anext(stream)
+    assert requests == ["api.openai.com", "api.openai.com"]
+    assert not client.breaker.available("openai")
+
+
+@pytest.mark.parametrize("finish", [True, False])
+async def test_stream_eof_requires_an_explicit_finish_event(monkeypatch, finish):
+    def handler(request):
+        choice = {"delta": {"content": "Answer"}, "finish_reason": "stop" if finish else None}
+        return httpx.Response(200, text="data: " + json.dumps({"choices": [choice]}) + "\n\n")
+
+    client = make_client(monkeypatch, handler)
+    stream = client.generate_stream("hi")
+    assert await anext(stream) == "Answer"
+    with pytest.raises(StopAsyncIteration if finish else LLMUnavailableError):
+        await anext(stream)
