@@ -13,7 +13,7 @@ python-dotenv>=1.0,<2.0
 # ── Knowledge base ────────────────────────────────────────────────────────────
 chromadb>=0.5,<2.0
 onnxruntime>=1.17                  # default embedder: all-MiniLM-L6-v2 on ONNX Runtime (no PyTorch needed)
-tokenizers>=0.15
+tokenizers>=0.15,<1.0             # ONNX embedder and Chroma use enable_padding and enable_truncation
 sentence-transformers>=2.7,<6.0    # only for other EMBEDDING_MODEL values and the optional re-ranker
 langchain-core>=0.2,<2.0
 langchain-text-splitters>=0.2,<2.0
