@@ -57,10 +57,10 @@ async def _run(args: argparse.Namespace) -> int:
     from evaluation.report_generator import generate_html_report
 
     suites = list(SUITES) if args.suite == "all" else [args.suite]
-    cases = load_cases(args.dataset) if args.dataset else None
-    client = await _client() if "answers" in suites or args.kb == "live" else None
+    cases = load_cases(args.dataset) if args.dataset and args.suite != "dialog" else None
+    client = await _client() if "answers" in suites else None
     store = None
-    if args.kb == "live":
+    if args.kb == "live" and args.suite != "dialog":
         from voice_agent.vector_store import VectorStore
 
         store = VectorStore()
@@ -69,7 +69,7 @@ async def _run(args: argparse.Namespace) -> int:
     try:
         for suite in suites:
             if suite == "answers" and client is None:
-                print("  skip  answers: set SARVAM_API_KEY and an LLM key to evaluate answers")
+                print("  skip  answers: set SARVAM_API_KEY to evaluate answers")
                 continue
             summary = await run_suite(suite, kb=args.kb, cases=cases, vector_store=store, client=client,
                                       judge=not args.no_judge)
@@ -101,7 +101,7 @@ async def _generate(args: argparse.Namespace) -> int:
 
     client = await _client()
     if client is None:
-        print("Set SARVAM_API_KEY and an LLM key: questions are written by the LLM.")
+        print("Set SARVAM_API_KEY: questions are written by the LLM.")
         return 1
     try:
         cases = await generate_cases(VectorStore(), client, limit=args.limit)
@@ -155,7 +155,7 @@ async def _langsmith(args: argparse.Namespace) -> int:
 
     llm = await _client() if args.suite == "answers" else None
     if args.suite == "answers" and llm is None:
-        print("The answers suite needs SARVAM_API_KEY and an LLM key.")
+        print("The answers suite needs SARVAM_API_KEY.")
         return 1
     rag = RAGPipeline(vector_store=store, sarvam_client=llm or object())
     agent = None
@@ -183,7 +183,7 @@ async def _sample_contexts(args: argparse.Namespace) -> int:
 
     client = await _client()
     if client is None:
-        print("Set SARVAM_API_KEY and an LLM key to write contexts.")
+        print("Set SARVAM_API_KEY to write contexts.")
         return 1
     docs, stats = await add_context(sample_documents(), client)
     data = json.loads(SAMPLE_CONTEXTS.read_text(encoding="utf-8")) if SAMPLE_CONTEXTS.exists() else {"about": ""}

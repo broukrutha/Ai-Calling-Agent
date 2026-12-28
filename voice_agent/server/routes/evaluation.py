@@ -89,12 +89,12 @@ async def _execute(run_id: str, suites: list[str], kb: str, services: Services, 
             if not path.exists():
                 raise ValueError("Generate questions from your documents first.")
             cases = await asyncio.to_thread(load_cases, path)
-        client = services.agent.client if services.agent_ready else None
+        client = services.agent.client if "answers" in suites and services.agent_ready else None
         for suite in suites:
             if suite == "answers" and client is None:
                 continue
             results.append(await run_suite(
-                suite, kb=kb, cases=cases, vector_store=services.vector_store, client=client,
+                suite, kb=kb, cases=cases, vector_store=services.vector_store if kb == "live" else None, client=client,
                 embedding_function=embedder,
             ))
             await asyncio.to_thread(_save, run_id, summary=json.dumps(results, ensure_ascii=False, default=str))
@@ -119,17 +119,18 @@ async def start_run(req: EvalRunRequest, request: Request, services: Services = 
     if running is not None and not running.done():
         raise HTTPException(status_code=409, detail="An evaluation is already running.")
     if req.suite == "answers" and not services.agent_ready:
-        raise HTTPException(status_code=503, detail="The answers suite needs SARVAM_API_KEY and an LLM key.")
+        raise HTTPException(status_code=503, detail="The answers suite needs SARVAM_API_KEY.")
 
     suites = ["retrieval", "dialog", "answers"] if req.suite == "all" else [req.suite]
     run_id = secrets.token_hex(8)
-    dataset = "generated" if req.kb == "live" else "golden"
+    kb = "sample" if req.suite == "dialog" else req.kb
+    dataset = "dialogs" if req.suite == "dialog" else ("generated" if kb == "live" else "golden")
     with store.connection() as conn:
         conn.execute(
-            "INSERT INTO eval_runs (id, suite, dataset) VALUES (?, ?, ?)", (run_id, req.suite, f"{req.kb}/{dataset}")
+            "INSERT INTO eval_runs (id, suite, dataset) VALUES (?, ?, ?)", (run_id, req.suite, f"{kb}/{dataset}")
         )
     embedder = getattr(services, "eval_embedding_function", None)
-    request.app.state.eval_task = asyncio.create_task(_execute(run_id, suites, req.kb, services, embedder))
+    request.app.state.eval_task = asyncio.create_task(_execute(run_id, suites, kb, services, embedder))
     if os.getenv("VERCEL"):
         await request.app.state.eval_task
     return {"status": "ok", "id": run_id}
@@ -163,6 +164,7 @@ async def get_run(run_id: str) -> dict:
 @router.get("/datasets")
 async def datasets() -> dict:
     from evaluation.dataset import DEFAULT_DATASET, load_cases
+    from evaluation.dialog_eval import load_scenarios
 
     def describe(path: Path) -> dict[str, Any]:
         if not path.exists():
@@ -171,6 +173,7 @@ async def datasets() -> dict:
         return {"available": True, "cases": len(cases), "answerable": sum(1 for case in cases if case.answerable)}
 
     return {
+        "dialogs": {"cases": len(await asyncio.to_thread(load_scenarios))},
         "golden": await asyncio.to_thread(describe, DEFAULT_DATASET),
         "generated": await asyncio.to_thread(describe, generated_dataset_path()),
     }
@@ -183,7 +186,7 @@ async def generate(req: GenerateRequest, services: Services = Depends(get_servic
     from evaluation.generate import generate_cases
 
     if not services.agent_ready:
-        raise HTTPException(status_code=503, detail="Generating questions needs SARVAM_API_KEY and an LLM key.")
+        raise HTTPException(status_code=503, detail="Generating questions needs SARVAM_API_KEY.")
     if services.vector_store.count() == 0:
         raise HTTPException(status_code=400, detail="Add documents to the knowledge base first.")
     cases = await generate_cases(services.vector_store, services.agent.client, limit=req.limit)

@@ -304,7 +304,8 @@ def test_evaluation_runs_in_the_background_and_is_stored(services, client):
     datasets = client.get("/evaluation/datasets").json()
     assert datasets["golden"]["cases"] >= 60 and datasets["generated"]["available"] is False
 
-    started = client.post("/evaluation/runs", json={"suite": "dialog"})
+    # Dialogs always use the isolated sample calendar, even after a live dataset was selected.
+    started = client.post("/evaluation/runs", json={"suite": "dialog", "kb": "live"})
     assert started.status_code == 202
     run_id = started.json()["id"]
     for _ in range(100):
@@ -313,6 +314,8 @@ def test_evaluation_runs_in_the_background_and_is_stored(services, client):
             break
         time.sleep(0.05)
     assert run["status"] == "completed", run.get("error")
+    assert run["dataset"] == "sample/dialogs"
+    assert datasets["dialogs"]["cases"] == len(run["results"][0]["rows"])
     [suite] = run["suites"]
     assert suite["suite"] == "dialog" and suite["gates_passed"] and suite["headline"]["success_rate"] == 1.0
     assert client.get("/evaluation/runs").json()["runs"][0]["id"] == run_id

@@ -184,6 +184,25 @@
   }
  },
  {
+  "id": "book-no-new-time",
+  "description": "Change 2 PM to 3 PM",
+  "turns": [
+   "Book next Monday at 2 PM",
+   "Kiran",
+   "kiran@example.org",
+   "No, 3 PM instead",
+   "Yes"
+  ],
+  "expect": {
+   "booked": true,
+   "name": "Kiran",
+   "email": "kiran@example.org",
+   "day": "next monday",
+   "slot": "15:00",
+   "completed_turn": 5
+  }
+ },
+ {
   "id": "book-changed-time",
   "description": "A correction supersedes the proposed time and needs another yes",
   "turns": [
