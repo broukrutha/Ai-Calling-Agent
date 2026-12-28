@@ -442,19 +442,21 @@
               <div class="field">
                 <span class="label">Suite</span>
                 <div class="segmented" role="radiogroup" aria-label="Suite">
-                  <button type="button" class="seg active" role="radio" aria-checked="true" data-action="eval-suite" data-suite="all">All</button>
+                  <button type="button" class="seg" role="radio" aria-checked="false" data-action="eval-suite" data-suite="all">All</button>
                   <button type="button" class="seg" role="radio" aria-checked="false" data-action="eval-suite" data-suite="retrieval">Retrieval</button>
                   <button type="button" class="seg" role="radio" aria-checked="false" data-action="eval-suite" data-suite="answers">Answers</button>
-                  <button type="button" class="seg" role="radio" aria-checked="false" data-action="eval-suite" data-suite="dialog">Booking dialogs</button>
+                  <button type="button" class="seg active" role="radio" aria-checked="true" data-action="eval-suite" data-suite="dialog">Booking dialogs</button>
                 </div>
               </div>
               <div class="field">
-                <label for="eval-kb">Documents</label>
-                <select id="eval-kb">
-                  <option value="sample">Sample documents and golden questions</option>
-                  <option value="live">Your knowledge base and generated questions</option>
-                </select>
-                <p class="help" id="eval-suite-help">Retrieval and dialogs are free and take seconds. Answers calls your LLM for every question and grades it with an LLM judge.</p>
+                <div id="eval-documents" hidden>
+                  <label for="eval-kb">Documents</label>
+                  <select id="eval-kb">
+                    <option value="sample">Sample documents and golden questions</option>
+                    <option value="live">Your knowledge base and generated questions</option>
+                  </select>
+                </div>
+                <p class="help" id="eval-suite-help"></p>
               </div>
               <button class="btn btn-primary" type="submit" id="eval-run-btn"><svg class="icon"><use href="#i-play"/></svg>Run evaluation</button>
             </form>
