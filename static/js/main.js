@@ -11,6 +11,7 @@ import {
   relativeTime, setContent, setToken, show, skeleton, storage, toast,
 } from './dom.js';
 import { barChart, lineChart, sparkline } from './charts.js';
+import { clearSearch, initSearch } from './knowledge.js';
 import { HandsFree, Microphone, Speaker, blobToBase64 } from './voice.js';
 
 const state = {
@@ -117,7 +118,7 @@ function openSettings() { renderTokenState(); $('settings-dialog').showModal(); 
 function saveToken(event) {
   event.preventDefault();
   const value = $('admin-token-input').value.trim();
-  if (value) setToken(value);
+  if (value) { clearSearch(); setToken(value); }
   $('admin-token-input').value = '';
   $('settings-dialog').close();
   if (value) toast('Admin token saved for this tab.');
@@ -766,6 +767,7 @@ function finishIngest(result, label) {
   if (!result.ok) { toast(errorText(result, 'That source could not be added.'), 'bad'); return false; }
   const context = result.data.with_context ? `, ${result.data.with_context} with search context` : '';
   toast(`${label} added: ${plural(result.data.chunks_added, 'passage')} indexed${context}.`);
+  clearSearch();
   loadSources();
   return true;
 }
@@ -800,19 +802,6 @@ async function ingestText(event) {
   }
 }
 
-async function searchKnowledge(event) {
-  event.preventDefault();
-  const query = $('kb-search-input').value.trim();
-  if (!query) return;
-  setContent($('kb-search-results'), skeleton(2));
-  const result = await api(`/kb/search?q=${encodeURIComponent(query)}`, { admin: true });
-  if (!result.ok) { setContent($('kb-search-results'), emptyNote(errorText(result, 'Search failed.'))); return; }
-  const citations = result.data.citations || [];
-  setContent($('kb-search-results'), citations.length
-    ? [el('p', { class: 'help', text: `${plural(citations.length, 'passage')} in ${formatMs(result.data.latency_ms)} — this is what the agent would read.` }), ...citations.map(citationCard)]
-    : [emptyNote('Nothing relevant found. The agent would say it does not have that information.')]);
-}
-
 async function loadSources() {
   const list = $('kb-sources');
   if (!list.children.length) setContent(list, skeleton());
@@ -835,6 +824,7 @@ async function deleteSource(source) {
   const result = await api(`/kb/sources?source=${encodeURIComponent(source)}`, { method: 'DELETE', admin: true });
   if (!result.ok) { toast(errorText(result, 'That source could not be removed.'), 'bad'); return; }
   toast('Source removed.');
+  clearSearch();
   loadSources();
 }
 
@@ -843,6 +833,7 @@ async function clearKB() {
   const result = await api('/kb/clear', { method: 'DELETE', admin: true });
   if (!result.ok) { toast(errorText(result, 'The knowledge base could not be cleared.'), 'bad'); return; }
   toast('Knowledge base cleared.');
+  clearSearch();
   loadSources();
 }
 
@@ -1103,7 +1094,7 @@ async function openTrace(id) {
   setContent($('trace-body'),
     el('div', { class: 'trace-meta' }, pill(t.kind, KIND_TONE[t.kind] || ''), pill(t.channel, 'plain'), el('span', { class: 'help', text: formatTimestamp(t.created_at) })),
     el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Question' }), el('p', { text: t.question || '(no text stored)' })),
-    t.retrieval_query && t.retrieval_query !== t.question ? el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Searched as (follow-up)' }), el('p', { class: 'help', text: t.retrieval_query })) : null,
+    t.retrieval_query && t.retrieval_query !== t.question ? el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Search query' }), el('p', { class: 'help', text: t.retrieval_query })) : null,
     el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Answer' }), el('p', { text: t.answer || '–' })),
     t.error ? el('div', { class: 'notice bad', text: t.error }) : null,
     el('dl', { class: 'kv' },
@@ -1327,7 +1318,7 @@ const ACTIONS = {
   'close-nav': () => closeNav(),
   'refresh-view': () => showView(state.view),
   'open-settings': () => openSettings(),
-  'clear-token': () => { setToken(''); renderTokenState(); toast('Admin token removed.'); },
+  'clear-token': () => { clearSearch(); setToken(''); renderTokenState(); toast('Admin token removed.'); },
   'cycle-theme': () => cycleTheme(),
   'open-palette': () => openPalette(),
   'toggle-voice': () => toggleVoice(),
@@ -1394,7 +1385,7 @@ function wireEvents() {
   });
   $('url-form').addEventListener('submit', ingestURL);
   $('text-form').addEventListener('submit', ingestText);
-  $('kb-search-form').addEventListener('submit', searchKnowledge);
+  initSearch();
   $('book-form').addEventListener('submit', bookAppointment);
   $('book-date').addEventListener('change', loadSlots);
   $('call-form').addEventListener('submit', placeCall);

@@ -126,8 +126,18 @@ If the server finds an index built with a different embedding model, it says so 
 
 1. **Chunking.** Each document is split along its headings into passages of about 600 characters. Every passage carries its document and section path (*Clinic handbook › Payment and insurance*).
 2. **Context, written once at upload** ([Contextual Retrieval](https://www.anthropic.com/engineering/contextual-retrieval)). When an LLM is configured, it writes one sentence situating each passage in its document, for example *"This chunk introduces the clinic: its background, how long it has been treating patients…"*. The context is embedded and keyword-indexed with the passage. The answering model and the citations still see only the passage. Unchanged passages keep their context when a document is uploaded again (`CONTEXTUAL_RETRIEVAL`). Without an LLM, passages are indexed without it.
-3. **Speech repair.** Speech-to-text often spells acronyms out ("no cost e m i", "full mouth o p g"). Runs of single letters are joined before searching.
+3. **Speech and spelling.** Search joins spoken letters such as "e m i". With hybrid search enabled, it can also repair repeated letters and adjacent swaps when exactly one candidate appears in your documents. The caller’s original words stay in the transcript and go to the answering model. Dates, codes, email addresses and URLs skip spelling repair.
 4. **Two searches, fused.** Meaning (`all-MiniLM-L6-v2` embeddings) and keywords (BM25, stemmed, Hinglish filler words ignored) are combined as: meaning score + 0.2 × keyword coverage². Passages far below the best are dropped. A **follow-up** such as *"And is it covered by insurance?"* is also searched with the previous exchange, discounted so the new topic ranks first. An optional cross-encoder re-ranker can be switched on with `ENABLE_RERANKER=true`.
+
+### Check what changed
+
+In **Knowledge base → Try a search**, enter `golddddd` or `glod` after indexing a passage containing the word `gold`. Select **Compare without repair** to see the original search alongside the corrected one. The second search runs only on request. Opening **Full passage** reveals text beyond the excerpt. The preview uses the agent’s index without generating an answer or changing settings.
+
+- **Similarity** measures how close the query and passage vectors are. Local search uses MiniLM by default. Hosted search uses term frequencies.
+- **Keyword coverage** measures how much of the query matched, with more weight for rarer terms. BM25 also links common business-age questions to dated phrases such as “operating since 1998” in source text.
+- Both scores describe retrieval. A high score alone cannot confirm that a passage answers the question.
+
+### Retrieval measurements
 
 **How it was chosen.** The test set has 83 answerable questions: the 55 golden questions plus 28 written to sound like real calls:
 - **10 speech-to-text mishearings:** "how much is a route canal", "do you take star help insurance".
@@ -142,7 +152,10 @@ Production search, measured with the retrieval suite:
 |---|---|---|---|---|
 | Previous (hybrid, score fusion) | 95.2% | 87.9% | 0.916 | 72.3% |
 | + spelled letters joined | 96.4% | 90.4% | 0.934 | 73.1% |
-| **+ contextual retrieval (current)** | **98.8%** | **91.6%** | **0.948** | **83.3%** |
+| + contextual retrieval | 98.8% | 91.6% | 0.948 | 83.3% |
+| **+ vocabulary repair and business-age matching** | **100%** | **92.8%** | **0.960** | **84.5%** |
+
+These are regression results on 83 answerable sample questions using MiniLM and the checked-in contexts. The improvement came from the business-age question. The retriever still returned related passages for all eight unanswerable questions. The separate answer suite evaluates whether the model correctly declines those questions. The spelling tests in `tests/test_query_repair.py` exercise both hosted and local search.
 
 The alternatives, measured with an experiment harness that uses the same scoring and a simplified copy of the search:
 
@@ -201,7 +214,7 @@ The dense, BM25 and RRF rows use no contexts.
 | Suite | What it checks | Cost |
 |---|---|---|
 | `retrieval` | Whether the passage with the answer is retrieved and ranked first; precision of what is retrieved. | free, seconds |
-| `dialog` | 11 scripted booking conversations: confirmation, refusal, changes of mind, cancellation, past dates, closed hours. | free, instant |
+| `dialog` | 14 scripted booking conversations covering confirmation, refusal, changes of mind, cancellation, past dates, closed hours. | free, instant |
 | `answers` | Generates real answers and grades them with an LLM judge for correctness, faithfulness to the passages, refusing when the answer is not in the documents, and being speakable (no markdown, short). | uses your LLM |
 
 ```bash
@@ -270,6 +283,7 @@ All settings are environment variables (see [`.env.example`](.env.example) for t
 | `EMBEDDING_BACKEND`, `QUERY_CACHE_SIZE` | `auto` runs all-MiniLM-L6-v2 on ONNX Runtime and other models on sentence-transformers; recent query vectors kept in memory. | `auto`, 2048 |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_DATASET` | Send traces and feedback to LangSmith; project, region endpoint and evaluation dataset name. | off, none, `ai-calling-agent`, US, `calling-agent-golden` |
 | `RETRIEVAL_MODE`, `LEXICAL_WEIGHT` | `hybrid` (meaning + keywords) or `dense`; weight of the keyword match. | `hybrid`, 0.2 |
+| `QUERY_TYPO_REPAIR` | Allow document-backed spelling repair in hybrid search when the keyword weight is positive. | `true` |
 | `TOP_K_RETRIEVAL`, `RELEVANCE_MARGIN` | Passages given to the model; how far below the best match a passage may score. | 3, 0.15 |
 | `ENABLE_RERANKER` | Cross-encoder re-ranking of the candidates. | `false` |
 | `FIRST_CHUNK_MIN_CHARS` | Start speaking at the first clause once it is this long (0 waits for full sentences). | 40 |
@@ -279,6 +293,8 @@ All settings are environment variables (see [`.env.example`](.env.example) for t
 The server checks its configuration at start-up and refuses to run with unsafe production settings.
 
 ## Phone calls
+
+The phone assistant reads back a proposed booking or cancellation. Only the next completed caller turn can approve it. A change to the action or details requires a new confirmation. The approval expires with the booking session and can be used once.
 
 1. Create a project at [LiveKit Cloud](https://cloud.livekit.io) and set the `LIVEKIT_*` values.
 2. Set the `VOBIZ_*` values from your Vobiz console, then register the trunk:
@@ -321,7 +337,7 @@ Interactive documentation is served at `/docs` in development.
 | `POST /booking/intent` | Natural-language booking in one request. | public, rate limited |
 | `POST /ingest/text`, `/ingest/url`, `/ingest/pdf` | Add knowledge-base sources. | admin |
 | `GET /kb/sources`, `DELETE /kb/sources`, `DELETE /kb/clear` | Manage sources. | admin |
-| `GET /kb/search?q=` | The passages the agent would retrieve for a question, with scores. | admin |
+| `GET /kb/search?q=` | Preview matching passages, search wording and scores. Use `repair=false` to skip spelling repair for this request. Spoken letters are still joined. Optional `k` limits results to 1–10. | admin |
 | `POST /booking/create`, `/booking/cancel` | Manage appointments. | admin |
 | `GET /booking/history`, `/booking/stats`, `/booking/list` | Read appointments. | admin |
 | `GET /calls`, `POST /calls/outbound` | Call log; place a call. | admin |
@@ -358,7 +374,15 @@ pytest
 ruff check .
 ```
 
-The suite (390+ tests) runs offline in a few seconds: providers are replaced by fakes, the calendar by mock mode, and the clock is frozen. It covers the booking language understanding and dialog, the Cal.com client, the provider fallback chain and circuit breaker, the streaming voice pipeline and barge-in, chunking, keyword and hybrid retrieval, tracing, the evaluation metrics and judge parsing, URL-fetch protections, every API route including authentication and limits, the WebSocket protocol, and the phone agent's tools.
+Run the hands-free audio tests with `node --test tests/handsfree.mjs` on Node 22.12 or newer. To add the optional desktop and mobile search checks, install Chromium once and run the test against the in-memory sample store.
+
+```bash
+pip install "playwright>=1.48"
+python -m playwright install chromium
+pytest tests/test_knowledge_console.py
+```
+
+The Python suite runs offline with the model cached. In these tests, providers are replaced by fakes, the calendar by mock mode, and the clock is frozen. It covers the booking language understanding and dialog, the Cal.com client, the provider fallback chain and circuit breaker, the streaming voice pipeline and barge-in, chunking, keyword and hybrid retrieval, tracing, the evaluation metrics and judge parsing, URL-fetch protections, every API route including authentication and limits, the WebSocket protocol, and the phone agent's tools.
 
 Quality is measured separately by the evaluation suites (see [Monitoring and evaluation](#monitoring-and-evaluation)).
 

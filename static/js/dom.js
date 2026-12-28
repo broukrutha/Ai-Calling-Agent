@@ -143,10 +143,10 @@ const listeners = new Set();
 export const onLockChange = (callback) => listeners.add(callback);
 
 /** JSON request → {ok, status, data}. Never throws for HTTP errors. */
-export async function api(path, { method = 'GET', body, form, admin = false, raw = false } = {}) {
+export async function api(path, { method = 'GET', body, form, admin = false, raw = false, signal } = {}) {
   const headers = {};
   if (admin && getToken()) headers['X-Admin-Token'] = getToken();
-  const init = { method, headers };
+  const init = { method, headers, signal };
   if (form) init.body = form;
   else if (body !== undefined) {
     headers['Content-Type'] = 'application/json';

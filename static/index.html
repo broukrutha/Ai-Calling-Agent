@@ -281,12 +281,12 @@
 
           <div class="stack">
             <div class="panel">
-              <div class="panel-head"><h2>Try a search</h2><span class="help">See exactly what the agent would read</span></div>
+              <div class="panel-head"><h2>Try a search</h2><span class="help">Preview the passages your agent would read</span></div>
               <form class="search-row" id="kb-search-form">
-                <input type="search" id="kb-search-input" placeholder="e.g. How much is a root canal?" aria-label="Search the knowledge base" />
-                <button class="btn" type="submit"><svg class="icon"><use href="#i-search"/></svg>Search</button>
+                <input type="search" id="kb-search-input" placeholder="Ask about your documents" aria-label="Search the knowledge base" maxlength="500" required />
+                <button class="btn btn-primary" type="submit"><svg class="icon"><use href="#i-search"/></svg>Search</button>
               </form>
-              <div id="kb-search-results" class="passages"></div>
+              <div id="kb-search-results" aria-live="polite"></div>
             </div>
             <div class="panel">
               <div class="panel-head">
