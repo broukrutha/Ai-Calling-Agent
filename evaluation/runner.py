@@ -137,7 +137,7 @@ async def run_suite(
             summary = await evaluate_retrieval(cases, retrieve)
         elif suite == "answers":
             if client is None:
-                raise ValueError("The answers suite needs an LLM: set SARVAM_API_KEY and an LLM key.")
+                raise ValueError("The answers suite needs an LLM: set SARVAM_API_KEY.")
             from voice_agent.pipeline import VoiceAgent
 
             agent = VoiceAgent(rag_pipeline=rag, sarvam_client=client, tracer=None)

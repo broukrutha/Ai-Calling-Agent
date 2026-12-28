@@ -162,3 +162,55 @@ def test_outbound_api_endpoint(telephony, monkeypatch, tmp_path):
         assert body == {"status": "ok", "room": "call-test", "dispatch_id": "AD_9"}
         listing = client.get("/calls").json()
         assert listing["outbound_enabled"] is True and listing["stats"]["outbound"] == 1
+
+
+async def test_livekit_calendar_tools_require_a_new_caller_turn_with_matching_details():
+    pytest.importorskip("livekit.agents")
+    from livekit.agents import llm
+
+    from voice_agent.telephony.agent import PhoneAssistant
+
+    agent = PhoneAssistant(greeting="Hello")
+
+    async def hear(text):
+        await agent.on_user_turn_completed(None, llm.ChatMessage(role="user", content=[text]))
+
+    async def book(slot="14:00"):
+        return await agent.book_appointment(None, "2026-04-06", slot, "Kiran", "kiran@example.org")
+
+    await hear("Yes")  # no proposal yet
+    assert (await book()).startswith("CONFIRM FIRST")
+    assert (await book()).startswith("CONFIRM FIRST")
+    await hear("yes, but actually I need a different time")
+    assert (await book()).startswith("CONFIRM FIRST")
+    await hear("yes")
+    assert (await book("15:00")).startswith("CONFIRM FIRST")
+    assert not store.get_bookings()
+    await hear("yes please")
+    assert (await book("15:00")).startswith("BOOKED")
+    assert (await book("15:00")).startswith("CONFIRM FIRST")  # no replay
+    [row] = store.get_bookings()
+    assert row["time_ist"] == "15:00"
+
+    await hear("yes")
+    assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CONFIRM FIRST")
+    await hear("no, please keep it")
+    assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CONFIRM FIRST")
+    await hear("Yes, please cancel it?")
+    assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CONFIRM FIRST")
+    assert store.get_bookings()[0]["status"] == "confirmed"
+    await hear("Yes, cancel it.")
+    assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CANCELLED")
+
+
+def test_phone_approval_expires_and_cannot_cross_callers_or_turns(monkeypatch):
+    first, second = tools.PhoneConfirmation(), tools.PhoneConfirmation()
+    assert not first.consume_or_propose("cancel", "abc")
+    first.hear("yes")
+    assert not second.consume_or_propose("cancel", "abc")
+    first.hear("wait")
+    assert not first.consume_or_propose("cancel", "abc")
+    monkeypatch.setattr(config, "BOOKING_SESSION_TTL_SEC", 0)
+    assert not first.consume_or_propose("book", "new")
+    first.hear("yes")
+    assert not first.consume_or_propose("book", "new")

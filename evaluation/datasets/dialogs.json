@@ -182,5 +182,71 @@
    "booked": false,
    "final_state": "idle"
   }
+ },
+ {
+  "id": "book-no-new-time",
+  "description": "Change 2 PM to 3 PM",
+  "turns": [
+   "Book next Monday at 2 PM",
+   "Kiran",
+   "kiran@example.org",
+   "No, 3 PM instead",
+   "Yes"
+  ],
+  "expect": {
+   "booked": true,
+   "name": "Kiran",
+   "email": "kiran@example.org",
+   "day": "next monday",
+   "slot": "15:00",
+   "completed_turn": 5
+  }
+ },
+ {
+  "id": "book-changed-time",
+  "description": "A correction supersedes the proposed time and needs another yes",
+  "turns": [
+   "book next monday at 2 pm",
+   "Kiran",
+   "kiran@example.org",
+   "yes but make it 3 pm instead",
+   "yes"
+  ],
+  "expect": {
+   "booked": true,
+   "slot": "15:00",
+   "day": "next monday"
+  }
+ },
+ {
+  "id": "book-uncertain",
+  "description": "Polite questions are not consent",
+  "turns": [
+   "book next monday at 2 pm",
+   "Kiran",
+   "kiran@example.org",
+   "please tell me the price first"
+  ],
+  "expect": {
+   "booked": false,
+   "final_state": "confirming"
+  }
+ },
+ {
+  "id": "cancel-keep",
+  "description": "A polite request to keep the appointment cannot authorise cancellation",
+  "setup": [
+   {
+    "day": "next monday",
+    "slot": "09:00"
+   }
+  ],
+  "turns": [
+   "cancel my appointment {ref}",
+   "please keep it"
+  ],
+  "expect": {
+   "cancelled": false
+  }
  }
 ]

@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from voice_agent.booking import store
 from voice_agent.booking.dialog import BookingSession, State, handle_booking_query
 
@@ -12,6 +14,23 @@ async def say(session, *utterances):
     for text in utterances:
         result = await handle_booking_query(text, session)
     return result
+
+
+@pytest.mark.parametrize("change", ["No, 3 PM instead", "No, change the time to 3 pm", "Nope, three pm", "no 15:00"])
+async def test_rejected_slot_with_replacement_requires_another_confirmation(change):
+    session = BookingSession()
+    reply = await say(session, "book next monday at 2 pm", "Kiran", "kiran@example.org", change)
+    assert session.state is State.CONFIRMING and "3 PM" in reply.text
+    assert not reply.completed and not store.get_bookings()
+    assert (await say(session, "yes")).completed
+    assert [(row["time_ist"], row["attendee_name"]) for row in store.get_bookings()] == [("15:00", "Kiran")]
+
+
+@pytest.mark.parametrize("refusal", ["no, not 3 pm", "no, don't book at 3 pm", "no, 3 pm or 4 pm", "no, 3 pm?"])
+async def test_refusing_a_slot_is_not_a_replacement(refusal):
+    session = BookingSession()
+    await say(session, "book next monday at 2 pm", "Kiran", "kiran@example.org", refusal)
+    assert session.state is State.IDLE and not store.get_bookings()
 
 
 async def test_full_booking_conversation():
@@ -197,6 +216,16 @@ async def test_cancel_is_not_executed_without_a_yes():
     assert store.get_bookings()[0]["status"] == "confirmed"
 
 
+async def test_cancellation_question_needs_a_clear_answer():
+    booked = await _book()
+    session = BookingSession()
+    reply = await say(session, f"cancel my booking {booked.ref_code}", "Yes, cancel it?")
+    assert not reply.completed and session.state is State.CANCEL_CONFIRM
+    assert store.get_bookings()[0]["status"] == "confirmed"
+    assert (await say(session, "Yes, cancel it.")).completed
+    assert store.get_bookings()[0]["status"] == "cancelled"
+
+
 async def test_unknown_reference_numbers_lock_out_after_three_tries():
     await _book()
     session = BookingSession()
@@ -211,3 +240,30 @@ async def test_cancel_words_alone_are_not_taken_as_a_reference():
     session = BookingSession()
     reply = await say(session, "please cancel my booking for tomorrow")
     assert session.state is State.CANCEL_NEED_REF and "reference number" in reply.text
+
+
+async def test_mixed_confirmation_rechecks_changed_time_and_waits_for_fresh_consent():
+    session = BookingSession()
+    await say(session, "book tomorrow at 2 pm", "Priya", "priya@example.com")
+    reply = await say(session, "yes, but please change it to 3 pm instead")
+    assert session.state is State.CONFIRMING and "3 PM" in reply.text
+    assert store.get_bookings() == []
+    reply = await say(session, "yes please")
+    assert reply.completed and store.get_bookings()[0]["time_ist"] == "15:00"
+    assert "Demo" in reply.text and "on its way" not in reply.text
+
+
+async def test_one_shot_does_not_treat_contact_details_as_booking_consent():
+    for query in ["Is 3 pm open tomorrow?", "Don't book tomorrow at 3 pm", "Book tomorrow at 3 pm or 5 pm"]:
+        result = await handle_booking_query(query, attendee_name="Kiran", attendee_email="ki@example.com")
+        assert not result.completed
+    assert not store.get_bookings()
+
+
+async def test_mock_calendar_does_not_confirm_when_storage_fails(monkeypatch):
+    def fail(**kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(store, "save_booking", fail)
+    reply = await _book()
+    assert not reply.completed and "couldn't save" in reply.text

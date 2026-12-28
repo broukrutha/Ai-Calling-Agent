@@ -30,6 +30,7 @@ import struct
 import time
 from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -240,6 +241,18 @@ class Latency:
         }
 
 
+@dataclass
+class SpeechOutput:
+    clips: list[bytes] = field(default_factory=list)
+    incomplete: bool = False
+    truncated: bool = False
+
+    @property
+    def cache_audio(self) -> list[bytes]:
+        # A later turn can re-synthesise the complete text after a TTS outage.
+        return [] if self.incomplete else self.clips
+
+
 class LRUCache:
     def __init__(self, max_size: int) -> None:
         self._items: OrderedDict[str, Any] = OrderedDict()
@@ -322,21 +335,23 @@ class VoiceAgent:
 
     # ── Cache ────────────────────────────────────────────────────────────────
 
-    def _cache_key(self, text: str, language: str) -> str:
+    async def _cache_key(self, text: str, language: str) -> str:
         """
         Same question, same language, same knowledge base → same answer. The
         knowledge-base version is part of the key, so ingesting or clearing
         documents can never serve an out-of-date answer.
         """
-        normalised = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", text.lower())).strip()
-        raw = f"{self.rag.vs.version}|{config.PROMPT_VERSION}|{language}|{normalised}"
+        # Keep decimal points, signs, script marks and identifiers intact.
+        normalised = " ".join(text.lower().split()).rstrip("?!")
+        # HostedSearch may need a database round trip to refresh this revision.
+        revision = await asyncio.to_thread(lambda: self.rag.vs.version)
+        raw = f"{revision}|{config.PROMPT_VERSION}|{language}|{normalised}"
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def _cacheable(self, text: str, history: list[dict[str, str]]) -> bool:
         """
-        A cached answer was written without conversation context, so only a
-        standalone question may use or fill the cache: the first question of a
-        call, or a later one that does not lean on the previous turn.
+        Only standalone questions may read the shared cache. Only answers
+        generated with empty history are safe to put into it.
         """
         return self._cache is not None and (not history or not is_followup(text, history))
 
@@ -348,17 +363,14 @@ class VoiceAgent:
     # ── Speech synthesis ─────────────────────────────────────────────────────
 
     async def _synthesize(self, text: str, language: str) -> bytes | None:
-        spoken = to_speech(text)
-        if not spoken:
-            return None
         try:
-            return (await self.client.synthesize(spoken, target_language_code=language)).audio_bytes or None
+            return (await self.client.synthesize(text, target_language_code=language)).audio_bytes or None
         except ProviderError as exc:
             logger.warning("TTS failed for a sentence (%s) — continuing with text only.", exc)
             return None
 
     async def _speak(
-        self, tokens: AsyncIterator[str], language: str, started: float, latency: Latency, spoken: list[bytes]
+        self, tokens: AsyncIterator[str], language: str, started: float, latency: Latency, spoken: SpeechOutput
     ) -> AsyncGenerator[dict[str, Any], None]:
         """
         Forward text as it arrives and synthesise each finished sentence in the
@@ -368,35 +380,56 @@ class VoiceAgent:
         pending: deque[asyncio.Task[bytes | None]] = deque()
         tts_started: float | None = None
 
+        # One reader owns the provider stream for its entire lifetime. Both
+        # new text and completed speech wake the consumer, so a pause between
+        # tokens cannot hold an already synthesised sentence hostage.
+        ready: asyncio.Queue[str | asyncio.Task] = asyncio.Queue()
+
+        async def read_tokens() -> None:
+            async for token in tokens:
+                ready.put_nowait(token)
+
         def schedule(sentences: list[str]) -> None:
             nonlocal tts_started
             for sentence in sentences:
+                sentence = to_speech(sentence)
+                if not sentence or spoken.incomplete:
+                    continue
                 if tts_started is None:
                     tts_started = time.perf_counter()
-                pending.append(asyncio.create_task(self._synthesize(sentence, language)))
+                task = asyncio.create_task(self._synthesize(sentence, language))
+                pending.append(task)
+                task.add_done_callback(ready.put_nowait)
 
-        def emit(audio: bytes | None) -> dict[str, Any] | None:
-            if not audio:
-                return None
-            if not latency.first_audio_ms:
-                latency.first_audio_ms = (time.perf_counter() - started) * 1000
-            spoken.append(audio)
-            return {"type": "audio_chunk", "audio": audio}
-
+        reader = asyncio.create_task(read_tokens())
+        reader.add_done_callback(ready.put_nowait)
+        reading = True
         try:
-            async for token in tokens:
-                yield {"type": "text_chunk", "text": token}
-                schedule(chunker.feed(token))
+            while reading or pending:
+                event = await ready.get()
+                if isinstance(event, str):
+                    schedule(chunker.feed(event))
+                    yield {"type": "text_chunk", "text": event}
+                elif event is reader:
+                    reader.result()  # propagate provider failures
+                    reading = False
+                    if not spoken.truncated:
+                        schedule(chunker.flush())
+
+                # Only the head may play, even if later clips finished first.
                 while pending and pending[0].done():
-                    if event := emit(pending.popleft().result()):
-                        yield event
-            schedule(chunker.flush())
-            while pending:
-                if event := emit(await pending.popleft()):
-                    yield event
+                    audio = pending.popleft().result()
+                    if not audio:
+                        spoken.incomplete = True
+                    elif not spoken.incomplete:
+                        if not latency.first_audio_ms:
+                            latency.first_audio_ms = (time.perf_counter() - started) * 1000
+                        spoken.clips.append(audio)
+                        yield {"type": "audio_chunk", "audio": audio}
         finally:
-            for task in pending:      # the listener went away mid-answer
+            for task in (reader, *pending):
                 task.cancel()
+            await asyncio.gather(reader, *pending, return_exceptions=True)
             if tts_started is not None:
                 latency.tts_ms = (time.perf_counter() - tts_started) * 1000
 
@@ -445,7 +478,7 @@ class VoiceAgent:
                 return
             yield {"type": "transcript", "text": transcript}
 
-            spoken: list[bytes] = []
+            spoken = SpeechOutput()
             done: dict[str, Any] = {"type": "done", "transcript": transcript, "language": stt.language}
 
             # ── Booking / cancellation ──────────────────────────────────────
@@ -458,8 +491,9 @@ class VoiceAgent:
                 async def _reply() -> AsyncIterator[str]:
                     yield result.text
 
-                async for event in self._speak(_reply(), "en-IN", started, latency, spoken):
-                    yield event
+                async with aclosing(self._speak(_reply(), "en-IN", started, latency, spoken)) as stream:
+                    async for event in stream:
+                        yield event
                 if session is not None:
                     session.remember(transcript, result.text)
                 latency.total_ms = (time.perf_counter() - started) * 1000
@@ -471,6 +505,7 @@ class VoiceAgent:
                 done.update(
                     answer=result.text, sources=[BOOKING_SOURCE], citations=[], context_chunks=0,
                     is_booking=True, booking_completed=result.completed, ref_code=result.ref_code,
+                    audio_incomplete=spoken.incomplete,
                     cost_inr=cost, latency=latency.to_dict(), trace_id=trace_id,
                 )
                 yield done
@@ -479,8 +514,8 @@ class VoiceAgent:
             # ── Knowledge-base answer ───────────────────────────────────────
             reply_language = choose_reply_language(transcript, stt.language)
             history = list(session.history) if session is not None else []
-            cache_key = self._cache_key(transcript, reply_language)
             cacheable = self._cacheable(transcript, history)
+            cache_key = await self._cache_key(transcript, reply_language) if cacheable else ""
             cached = self._cache.get(cache_key) if cacheable else None
             stats = LLMStreamStats()
             retrieval: Retrieval | None = None
@@ -499,14 +534,16 @@ class VoiceAgent:
                     async def _cached_text() -> AsyncIterator[str]:
                         yield cached["answer"]
 
-                    async for event in self._speak(_cached_text(), reply_language, started, latency, spoken):
-                        yield event
-                    cached["audio"] = spoken
+                    async with aclosing(self._speak(_cached_text(), reply_language, started, latency, spoken)) as stream:
+                        async for event in stream:
+                            yield event
+                    cached["audio"] = spoken.cache_audio
                     spoken_chars = len(cached["answer"])
                 answer, citations = cached["answer"], cached["citations"]
                 sources, chunks = cached["sources"], cached["context_chunks"]
                 cost = estimate_cost_inr(audio_seconds, spoken_chars)
                 done["cached"] = True
+                retrieval = cached["retrieval"]
             else:
                 retrieval = await self.rag.retrieve(transcript, history=history)
                 latency.retrieval_ms = retrieval.latency_ms
@@ -524,12 +561,15 @@ class VoiceAgent:
                     except LLMUnavailableError:
                         logger.error("LLM unavailable for a voice turn", exc_info=True)
                         failed = True
-                        if not parts:
+                        if parts:
+                            spoken.truncated = True
+                        else:
                             parts.append(LLM_FAILURE_REPLY)
                             yield LLM_FAILURE_REPLY
 
-                async for event in self._speak(_tokens(), reply_language, started, latency, spoken):
-                    yield event
+                async with aclosing(self._speak(_tokens(), reply_language, started, latency, spoken)) as stream:
+                    async for event in stream:
+                        yield event
 
                 answer = clean_markdown("".join(parts))
                 citations, sources, chunks = retrieval.citations, retrieval.sources, retrieval.chunks
@@ -538,10 +578,10 @@ class VoiceAgent:
                 cost = estimate_cost_inr(audio_seconds, len(answer), stats.input_tokens, stats.output_tokens)
                 if failed:
                     done["degraded"] = True
-                elif cacheable and answer:
+                elif cacheable and not history and answer:
                     self._cache.set(cache_key, {
-                        "answer": answer, "audio": spoken, "sources": sources,
-                        "context_chunks": chunks, "citations": citations,
+                        "answer": answer, "audio": spoken.cache_audio, "sources": sources,
+                        "context_chunks": chunks, "citations": citations, "retrieval": retrieval,
                     })
 
             if session is not None and not failed:
@@ -552,14 +592,14 @@ class VoiceAgent:
                 question=transcript, answer=answer, language=reply_language,
                 provider=stats.provider, model=stats.model, fallback=stats.fallback, cached=bool(cached),
                 input_tokens=stats.input_tokens, output_tokens=stats.output_tokens, cost_inr=cost,
-                error="all LLM providers failed" if failed else "",
+                error="LLM stream failed" if failed else ("Incomplete speech" if spoken.incomplete else ""),
                 llm_messages=[] if cached else _llm_messages(transcript, retrieval, history, reply_language),
                 **_passages_for_trace(retrieval), **latency.to_dict(),
             )
             done.update(
                 answer=answer, sources=sources, citations=citations, context_chunks=chunks,
                 cost_inr=cost, latency=latency.to_dict(), trace_id=trace_id,
-                provider=stats.provider, model=stats.model,
+                provider=stats.provider, model=stats.model, audio_incomplete=spoken.incomplete,
             )
             logger.info(
                 "Voice turn | stt=%.0f rag=%.0f llm=%.0f tts=%.0f first_audio=%.0f total=%.0f ms",
@@ -613,8 +653,8 @@ class VoiceAgent:
 
         reply_language = choose_reply_language(text, language)
         history = list(session.history) if session is not None else []
-        cache_key = self._cache_key(text, reply_language)
         cacheable = self._cacheable(text, history)
+        cache_key = await self._cache_key(text, reply_language) if cacheable else ""
         cached = self._cache.get(cache_key) if cacheable else None
         if cached:
             if session is not None:
@@ -623,7 +663,7 @@ class VoiceAgent:
             trace_id = await self._trace(
                 channel=channel, session_id=session_id, kind="answer", question=text,
                 answer=cached["answer"], language=reply_language, cached=True, total_ms=elapsed,
-                passage_count=cached["context_chunks"],
+                **_passages_for_trace(cached["retrieval"]),
             )
             return {
                 "query": text, "answer": cached["answer"], "sources": cached["sources"],
@@ -641,10 +681,10 @@ class VoiceAgent:
             )
             raise
         answer = clean_markdown(result.answer)
-        if cacheable and answer:
+        if cacheable and not history and answer:
             self._cache.set(cache_key, {
                 "answer": answer, "audio": [], "sources": result.sources,
-                "context_chunks": result.context_chunks, "citations": result.citations,
+                "context_chunks": result.context_chunks, "citations": result.citations, "retrieval": result.retrieval,
             })
         if session is not None:
             session.remember(text, answer)

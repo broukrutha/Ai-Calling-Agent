@@ -240,3 +240,21 @@ def test_pick_offered_slot():
     assert nlu.pick_offered_slot("the last one", offered) == "14:00"
     assert nlu.pick_offered_slot("the 2nd of April", offered) is None
     assert nlu.pick_offered_slot("eleven", offered) is None
+
+
+@pytest.mark.parametrize("reply", [
+    "please", "is that right?", "yes but please wait", "please change my email",
+    "please keep it", "maybe yes", "okay, I have a question", "yes, at 3 PM", "don't do it",
+])
+def test_a_mixed_reply_never_commits_a_booking_or_cancellation(reply):
+    for cancelling in [True, False]:
+        assert nlu.classify_confirmation(reply, committing=True, cancelling=cancelling) is not True
+
+
+@pytest.mark.parametrize("reply", ["yes", "Yes please!", "go ahead", "हाँ", "అవును", "ok thanks", "no worries, yes"])
+def test_explicit_consent_across_languages(reply):
+    assert nlu.classify_confirmation(reply, committing=True)
+
+
+def test_cancellation_policy_question_is_not_a_cancellation_request():
+    assert not nlu.is_cancel_intent("What is your appointment cancellation policy?")

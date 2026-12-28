@@ -1,10 +1,10 @@
 """
 Access control and abuse protection.
 
-* **Admin token** – required for anything that changes data or spends money.
-  Compared in constant time. In development with no token configured the
-  check is skipped (a warning is logged at start-up); in production the server
-  refuses to start without one.
+* **Admin token** – guards management routes. Public conversations and
+  booking intents can still use providers and change appointments. In
+  development a missing token skips the check and logs a warning.
+  Production requires a token.
 * **Rate limiting** – a sliding one-minute window per client address, with a
   tighter limit for endpoints that call paid providers.
 * **WebSocket origin check** – browsers do not apply CORS to WebSockets, so

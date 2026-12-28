@@ -194,13 +194,15 @@ async def _handle_audio(websocket: WebSocket, agent, session: ConversationSessio
     seconds = duration_ms / 1000 if isinstance(duration_ms, (int, float)) and 0 < duration_ms < 600_000 else None
 
     await _send(websocket, type="processing")
-    async for event in agent.run_stream(
+    stream = agent.run_stream(
         audio_bytes=audio,
         language_code=language if _LANGUAGE_RE.match(language) else "unknown",
         audio_format=audio_format if _FORMAT_RE.match(audio_format) else "webm",
         session=session,
         audio_seconds=seconds,
-    ):
-        if event["type"] == "audio_chunk":
-            event = {**event, "audio": base64.b64encode(event["audio"]).decode()}
-        await _send(websocket, **event)
+    )
+    async with contextlib.aclosing(stream):
+        async for event in stream:
+            if event["type"] == "audio_chunk":
+                event = {**event, "audio": base64.b64encode(event["audio"]).decode()}
+            await _send(websocket, **event)

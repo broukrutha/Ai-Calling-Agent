@@ -5,9 +5,13 @@ services:
   web:
     build: .
     env_file: .env
-    environment:
+    environment: &runtime
       APP_ENV: production
       HOST: 0.0.0.0
+      PORT: "8001"
+      BOOKINGS_DB_PATH: /data/bookings.db
+      CHROMA_PERSIST_DIR: /data/chroma_db
+      EVAL_DATA_DIR: /data/eval
     ports:
       - "8001:8001"
     volumes:
@@ -19,6 +23,7 @@ services:
     profiles: ["telephony"]
     command: ["python", "telephony_vobiz.py", "start"]
     env_file: .env
+    environment: *runtime
     volumes:
       - agent-data:/data          # shares bookings, call log and knowledge base with web
     restart: unless-stopped

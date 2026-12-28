@@ -16,9 +16,11 @@ from zoneinfo import ZoneInfo
 for _key in (
     "SARVAM_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "CAL_API_KEY", "ADMIN_API_TOKEN",
     "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "OUTBOUND_TRUNK_ID",
+    "VOICE_DATABASE_URL", "LANGSMITH_API_KEY", "RELAY_VOICE_TOKEN",
 ):
     os.environ[_key] = ""
 os.environ["APP_ENV"] = "development"
+os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["CAL_EVENT_TYPE_ID"] = "0"
 os.environ["BOOKING_TIMEZONE"] = "Asia/Kolkata"
 os.environ["OFFICE_START_HOUR"] = "9"
@@ -42,6 +44,7 @@ def frozen_clock(monkeypatch):
 @pytest.fixture(autouse=True)
 def temp_db(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "BOOKINGS_DB_PATH", str(tmp_path / "bookings.db"))
+    monkeypatch.setattr(config, "EVAL_DATA_DIR", str(tmp_path / "eval"))
     yield
     store.close()
 

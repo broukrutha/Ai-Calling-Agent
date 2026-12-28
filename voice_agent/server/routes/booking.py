@@ -39,7 +39,7 @@ async def slots(day: date = Query(alias="date", description="YYYY-MM-DD")) -> di
 async def intent(req: BookingIntentRequest) -> dict:
     """
     One-shot natural-language booking: "Book me in tomorrow at 2 PM".
-    Books immediately when the request includes a name and an email.
+    A direct booking command with a name and email books immediately.
     """
     name = "" if req.name.strip() == "User" else req.name.strip()
     email = "" if req.email.strip() == "user@example.com" else req.email.strip()

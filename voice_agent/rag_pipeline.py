@@ -38,8 +38,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from voice_agent import config
+from voice_agent.chunking import HEADER_SEPARATOR
 from voice_agent.contextual import index_text, join_spelled_letters
 from voice_agent.lexical import BM25Index
+from voice_agent.query_repair import repair_query, vocabulary
 from voice_agent.sarvam_client import LLMResult, SarvamClient
 from voice_agent.vector_store import Candidate, VectorStore
 
@@ -85,9 +87,12 @@ class Passage:
     score: float = 0.0             # final ranking score (fused, or reranker)
     dense_score: float = 0.0       # cosine similarity, 0–1
     lexical_score: float = 0.0     # keyword coverage of the question, 0–1
+    title: str = ""
 
     def citation(self, number: int) -> dict[str, Any]:
-        body = self.text.split("\n", 1)[-1] if "\n" in self.text else self.text
+        # Only remove a location header actually inserted by the chunker.
+        header = HEADER_SEPARATOR.join(part for part in (self.title, self.section) if part)
+        body = self.text.removeprefix(header + "\n") if header else self.text
         snippet = " ".join(body.split())
         return {
             "n": number,
@@ -178,38 +183,52 @@ def is_broad(question: str) -> bool:
 FOLLOWUP_CONTEXT_WEIGHT = 0.75  # stable from 0.6 to 0.8 on the golden set; 0.85+ lets the old topic win
 
 
+@dataclass(frozen=True)
+class _Keywords:
+    index: BM25Index
+    chunks: dict[str, Candidate]
+    words: frozenset[str]
+
+
 class HybridRetriever:
     """Dense + BM25 retrieval with rank fusion. Thread-safe; one per vector store."""
 
     def __init__(self, vector_store: VectorStore) -> None:
         self.vs = vector_store
-        self._index = BM25Index()
-        self._chunks: dict[str, Candidate] = {}
+        self._keywords: _Keywords | None = None
         self._signature: tuple[int, int] | None = None
         self._lock = threading.Lock()
 
-    def _keyword_index(self) -> BM25Index:
+    def _keyword_index(self) -> _Keywords:
         """Rebuild the BM25 index whenever the stored chunks change."""
         signature = self.vs.signature()
         with self._lock:
-            if signature != self._signature:
+            if self._keywords is None or signature != self._signature:
                 chunks = self.vs.all_chunks()
-                self._chunks = {chunk.id: chunk for chunk in chunks}
-                self._index = BM25Index().build(
-                    [chunk.id for chunk in chunks], [index_text(chunk.text, chunk.metadata) for chunk in chunks]
+                index = BM25Index().build(
+                    [chunk.id for chunk in chunks],
+                    [index_text(chunk.text, chunk.metadata) for chunk in chunks],
+                    originals=[chunk.text for chunk in chunks],
                 )
+                # Keep one immutable reference for each search, even during a re-upload.
+                self._keywords = _Keywords(index, {c.id: c for c in chunks}, vocabulary(c.text for c in chunks))
                 self._signature = signature
                 logger.info("Keyword index built over %d chunks", len(chunks))
-            return self._index
+            return self._keywords
 
     def search(
-        self, question: str, history: list[dict[str, str]] | None = None, k: int | None = None
+        self, question: str, history: list[dict[str, str]] | None = None, k: int | None = None,
+        *, repair: bool = True,
     ) -> tuple[list[Passage], str, bool]:
         """Blocking search. Returns (passages, query searched, was follow-up)."""
         question = join_spelled_letters(question)          # "no cost e m i" → "no cost emi"
-        k = k or config.TOP_K_RETRIEVAL
-        if is_broad(question):
-            k = max(k * 2, 5)
+        keywords = self._keyword_index() if config.RETRIEVAL_MODE == "hybrid" and config.LEXICAL_WEIGHT > 0 else None
+        if keywords and config.QUERY_TYPO_REPAIR and repair:
+            question = repair_query(question, keywords.words)
+        if k is None:
+            k = config.TOP_K_RETRIEVAL
+            if is_broad(question):
+                k = max(k * 2, 5)
         followup = is_followup(question, history)
         queries = [question] + ([contextual_query(question, history)] if followup else [])
         depth = max(config.RETRIEVAL_CANDIDATES, k)
@@ -226,14 +245,13 @@ class HybridRetriever:
                 texts[hit.id] = hit
 
         coverage: dict[str, float] = {}
-        if config.RETRIEVAL_MODE == "hybrid" and config.LEXICAL_WEIGHT > 0:
+        if keywords:
             # Keywords are matched on the question as asked: run on a follow-up's
             # combined text they drag the ranking back to the previous topic.
-            index = self._keyword_index()
-            for hit in index.search(question, depth):
+            for hit in keywords.index.search(question, depth):
                 coverage[hit.id] = hit.coverage
-                if hit.id not in texts and hit.id in self._chunks:
-                    texts[hit.id] = self._chunks[hit.id]
+                if hit.id not in texts and hit.id in keywords.chunks:
+                    texts[hit.id] = keywords.chunks[hit.id]
             # Strong keyword matches the embedding search missed get a real dense score.
             missing = [chunk_id for chunk_id in coverage if chunk_id not in dense_scores and chunk_id in texts]
             for weight, vector in zip(weights, vectors, strict=True):
@@ -267,6 +285,7 @@ class HybridRetriever:
             id=chunk.id,
             text=chunk.text,
             source=str(metadata.get("source", "unknown")),
+            title=str(metadata.get("title", "")),
             section=str(metadata.get("section", "")),
             page=int(page) if isinstance(page, (int, float)) else None,
             score=round(score, 5),

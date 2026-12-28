@@ -210,6 +210,13 @@ async def test_dialog_suite_passes_and_leaves_real_bookings_alone():
     summary = await evaluate_dialogs(load_scenarios())
     assert summary["success_rate"] == 1.0, [row["problems"] for row in summary["rows"] if not row["passed"]]
     assert [row["cal_booking_uid"] for row in store.get_bookings()] == ["real-1"]
+    by_id = {row["id"]: row for row in summary["rows"]}
+    turns = by_id["book-no-new-time"]["transcript"]
+    assert [turn["calendar"] for turn in turns[:-1]] == [[], [], [], []]
+    assert turns[-1]["calendar"] == [{"date": "2026-04-06", "slot": "15:00", "status": "confirmed", "existing": False}]
+    cancellation = by_id["cancel-by-reference"]["transcript"]
+    assert cancellation[0]["calendar"][0]["existing"]
+    assert cancellation[-1]["calendar"][0]["status"] == "cancelled"
 
 
 def test_threshold_checks():

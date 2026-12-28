@@ -492,6 +492,7 @@ class SarvamClient:
         for provider in self._ordered_providers():
             think = ThinkTagFilter()
             yielded = False
+            finished = False
             try:
                 async with self._client.stream(
                     "POST", provider.url, json=self._payload(provider, messages, stream=True),
@@ -511,6 +512,7 @@ class SarvamClient:
                             continue
                         data = line[5:].strip()
                         if data == "[DONE]":
+                            finished = True
                             break
                         try:
                             chunk = json.loads(data)
@@ -521,6 +523,8 @@ class SarvamClient:
                             stats.input_tokens = usage.get("prompt_tokens", 0)
                             stats.output_tokens = usage.get("completion_tokens", 0)
                         choices = chunk.get("choices") or []
+                        if choices and choices[0].get("finish_reason"):
+                            finished = True
                         token = (choices[0].get("delta") or {}).get("content") if choices else None
                         if not token:
                             continue
@@ -531,6 +535,9 @@ class SarvamClient:
                                 yielded = True
                             yield visible
 
+                if not finished:
+                    # A clean HTTP close can still be an incomplete event stream.
+                    raise httpx.RemoteProtocolError("Stream closed without a completion event")
                 tail = think.flush()
                 if tail:
                     yielded = True
@@ -541,6 +548,10 @@ class SarvamClient:
                 self.breaker.failure(provider.name)
                 if not yielded:
                     continue
+                # Never cache a prefix as a successful answer or replay a second
+                # provider's response over speech the caller has already heard.
+                stats.total_ms = round((time.perf_counter() - started) * 1000, 2)
+                raise LLMUnavailableError("The model stream was interrupted.") from exc
 
             if yielded:
                 self.breaker.success(provider.name)

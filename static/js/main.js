@@ -11,6 +11,8 @@ import {
   relativeTime, setContent, setToken, show, skeleton, storage, toast,
 } from './dom.js';
 import { barChart, lineChart, sparkline } from './charts.js';
+import { dialogReplay } from './dialog-replay.js';
+import { clearSearch, initSearch } from './knowledge.js';
 import { HandsFree, Microphone, Speaker, blobToBase64 } from './voice.js';
 
 const state = {
@@ -21,7 +23,7 @@ const state = {
   traceFilter: '',
   bookingFilter: '',
   slot: '',
-  evalSuite: 'all',
+  evalSuite: 'dialog',
   selectedRun: null,
   pollTimer: null,
   ws: null,
@@ -117,7 +119,7 @@ function openSettings() { renderTokenState(); $('settings-dialog').showModal(); 
 function saveToken(event) {
   event.preventDefault();
   const value = $('admin-token-input').value.trim();
-  if (value) setToken(value);
+  if (value) { clearSearch(); setToken(value); }
   $('admin-token-input').value = '';
   $('settings-dialog').close();
   if (value) toast('Admin token saved for this tab.');
@@ -766,6 +768,7 @@ function finishIngest(result, label) {
   if (!result.ok) { toast(errorText(result, 'That source could not be added.'), 'bad'); return false; }
   const context = result.data.with_context ? `, ${result.data.with_context} with search context` : '';
   toast(`${label} added: ${plural(result.data.chunks_added, 'passage')} indexed${context}.`);
+  clearSearch();
   loadSources();
   return true;
 }
@@ -800,19 +803,6 @@ async function ingestText(event) {
   }
 }
 
-async function searchKnowledge(event) {
-  event.preventDefault();
-  const query = $('kb-search-input').value.trim();
-  if (!query) return;
-  setContent($('kb-search-results'), skeleton(2));
-  const result = await api(`/kb/search?q=${encodeURIComponent(query)}`, { admin: true });
-  if (!result.ok) { setContent($('kb-search-results'), emptyNote(errorText(result, 'Search failed.'))); return; }
-  const citations = result.data.citations || [];
-  setContent($('kb-search-results'), citations.length
-    ? [el('p', { class: 'help', text: `${plural(citations.length, 'passage')} in ${formatMs(result.data.latency_ms)} — this is what the agent would read.` }), ...citations.map(citationCard)]
-    : [emptyNote('Nothing relevant found. The agent would say it does not have that information.')]);
-}
-
 async function loadSources() {
   const list = $('kb-sources');
   if (!list.children.length) setContent(list, skeleton());
@@ -835,6 +825,7 @@ async function deleteSource(source) {
   const result = await api(`/kb/sources?source=${encodeURIComponent(source)}`, { method: 'DELETE', admin: true });
   if (!result.ok) { toast(errorText(result, 'That source could not be removed.'), 'bad'); return; }
   toast('Source removed.');
+  clearSearch();
   loadSources();
 }
 
@@ -843,6 +834,7 @@ async function clearKB() {
   const result = await api('/kb/clear', { method: 'DELETE', admin: true });
   if (!result.ok) { toast(errorText(result, 'The knowledge base could not be cleared.'), 'bad'); return; }
   toast('Knowledge base cleared.');
+  clearSearch();
   loadSources();
 }
 
@@ -1103,7 +1095,7 @@ async function openTrace(id) {
   setContent($('trace-body'),
     el('div', { class: 'trace-meta' }, pill(t.kind, KIND_TONE[t.kind] || ''), pill(t.channel, 'plain'), el('span', { class: 'help', text: formatTimestamp(t.created_at) })),
     el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Question' }), el('p', { text: t.question || '(no text stored)' })),
-    t.retrieval_query && t.retrieval_query !== t.question ? el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Searched as (follow-up)' }), el('p', { class: 'help', text: t.retrieval_query })) : null,
+    t.retrieval_query && t.retrieval_query !== t.question ? el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Search query' }), el('p', { class: 'help', text: t.retrieval_query })) : null,
     el('div', { class: 'trace-block' }, el('div', { class: 'tile-label', text: 'Answer' }), el('p', { text: t.answer || '–' })),
     t.error ? el('div', { class: 'notice bad', text: t.error }) : null,
     el('dl', { class: 'kv' },
@@ -1147,14 +1139,28 @@ const GATE_LABELS = {
 const gateLabel = (metric) => { const key = metric.split('.').pop(); return GATE_LABELS[key] || key.replaceAll('_', ' '); };
 const fmtMetric = (value, kind) => (value === null || value === undefined ? '–' : kind === 'ratio' ? Number(value).toFixed(3) : pct(value));
 
+const SUITE_HELP = {
+  dialog: 'Replay scripted bookings against a temporary calendar. No API keys or phone calls.',
+  retrieval: 'Check which passages answer each question. The sample set works without API keys.',
+  answers: 'Generates and grades answers with a language model. Provider charges may apply.',
+  all: 'Includes model-generated answers when configured. Provider charges may apply.',
+};
+
+function selectSuite(button) {
+  state.evalSuite = button.dataset.suite;
+  setSegment('[data-action="eval-suite"]', button);
+  show($('eval-documents'), state.evalSuite !== 'dialog');
+  $('eval-suite-help').textContent = SUITE_HELP[state.evalSuite];
+}
+
 async function loadEvaluation() {
   const [datasets, runs] = await Promise.all([api('/evaluation/datasets', { admin: true }), api('/evaluation/runs', { admin: true })]);
   if (datasets.ok) {
-    const { golden, generated } = datasets.data;
+    const { golden, generated, dialogs } = datasets.data;
     setContent($('eval-datasets'),
       el('div', { class: 'row' }, el('span', { class: 'row-icon' }, icon('check')),
         el('div', { class: 'row-main' }, el('div', { class: 'row-title', text: 'Golden set' }),
-          el('div', { class: 'row-sub', text: `${golden.cases} questions on the sample documents · plus 11 booking conversations` }))),
+          el('div', { class: 'row-sub', text: `${golden.cases} sample questions · ${dialogs.cases} booking conversations` }))),
       el('div', { class: 'row' }, el('span', { class: 'row-icon' }, icon('sparkle')),
         el('div', { class: 'row-main' }, el('div', { class: 'row-title', text: 'Your documents' }),
           el('div', { class: 'row-sub', text: generated.available ? `${generated.cases} generated questions` : 'Not generated yet' })),
@@ -1172,7 +1178,7 @@ async function loadEvaluation() {
 }
 
 function renderRuns(runs) {
-  if (!runs.length) { setContent($('eval-runs'), emptyNote('No runs yet. Start with Retrieval: it is free and takes seconds.')); return; }
+  if (!runs.length) { setContent($('eval-runs'), emptyNote('No runs yet. Run Booking dialogs to replay a conversation.')); return; }
   setContent($('eval-runs'), runs.map((run) => {
     const passed = run.status === 'completed' && run.suites.every((s) => s.gates_passed !== false);
     const tone = run.status === 'running' ? 'accent' : run.status === 'failed' ? 'bad' : passed ? 'good' : 'warn';
@@ -1189,6 +1195,7 @@ async function openRun(id) {
   state.selectedRun = id;
   document.querySelectorAll('#eval-runs .row-button').forEach((row) => row.classList.toggle('selected', row.dataset.id === id));
   const result = await api(`/evaluation/runs/${encodeURIComponent(id)}`, { admin: true });
+  if (state.selectedRun !== id) return;
   if (!result.ok) { setContent($('eval-detail'), emptyNote(errorText(result, 'That run could not be loaded.'))); return; }
   const run = result.data;
   $('eval-detail-title').textContent = 'Results';
@@ -1220,13 +1227,21 @@ function suiteBlock(summary) {
     return el('details', { class: 'failure' }, el('summary', {}, el('span', { text: row.question || row.description || row.id })), ...body);
   });
   const judged = summary.suite === 'answers' && !summary.judged ? el('p', { class: 'help', text: 'Scored by keywords and refusal checks only: the LLM judge was unavailable.' }) : null;
+  const rows = summary.rows || [];
+  const scored = rows.filter(row => typeof row.passed === 'boolean');
+  const unanswerable = rows.filter(row => row.answerable === false && row.passed === null);
+  const count = scored.length ? `${scored.length - failing.length} of ${scored.length} scored cases passed.` : 'No scored cases.';
+  const note = unanswerable.length
+    ? ` Search returned passages for ${unanswerable.filter(row => !row.abstained).length} of ${unanswerable.length} questions without an answer in the documents. These are unscored.` : '';
   return el('section', { class: 'suite-block' },
     el('div', { class: 'suite-head' }, el('h3', { text: SUITE_NAMES[summary.suite] || summary.suite }),
       pill(summary.gates?.length ? (summary.gates_passed ? 'all gates passed' : 'below threshold') : 'no gates for this test set', summary.gates?.length ? (summary.gates_passed ? 'good' : 'warn') : 'plain'),
       el('span', { class: 'help', text: `${summary.duration_sec}s` })),
     judged, tiles,
     gates.length ? el('ul', { class: 'gates' }, gates) : null,
-    failing.length ? el('div', { class: 'failures' }, el('div', { class: 'tile-label', text: `${plural(failing.length, 'failing case')}` }), details) : el('p', { class: 'help', text: 'Every case passed.' }));
+    el('p', { class: 'help', text: count + note }),
+    summary.suite === 'dialog' ? dialogReplay(rows) : null,
+    failing.length ? el('div', { class: 'failures' }, el('div', { class: 'tile-label', text: `${plural(failing.length, 'failing case')}` }), details) : null);
 }
 
 function setRunBusy(busy) {
@@ -1237,7 +1252,7 @@ function setRunBusy(busy) {
 
 async function runEvaluation(event) {
   event.preventDefault();
-  const kb = $('eval-kb').value;
+  const kb = state.evalSuite === 'dialog' ? 'sample' : $('eval-kb').value;
   setRunBusy(true);
   const result = await api('/evaluation/runs', { method: 'POST', body: { suite: state.evalSuite, kb }, admin: true });
   if (!result.ok) { setRunBusy(false); toast(errorText(result, 'The evaluation could not be started.'), 'bad'); return; }
@@ -1271,6 +1286,7 @@ async function generateDataset(button) {
   button.disabled = false;
   if (!result.ok) { toast(errorText(result, 'Questions could not be generated.'), 'bad'); loadEvaluation(); return; }
   toast(`${result.data.cases} questions written. Choose “Your knowledge base” to evaluate with them.`);
+  if (state.evalSuite === 'dialog') selectSuite(document.querySelector('[data-suite="retrieval"]'));
   $('eval-kb').value = 'live';
   loadEvaluation();
 }
@@ -1282,7 +1298,7 @@ async function generateDataset(button) {
 const COMMANDS = [
   ...Object.keys(VIEWS).map((view) => ({ label: `Go to ${$(`view-${view}`).dataset.title}`, hint: 'Page', run: () => { location.hash = view; } })),
   { label: 'Start or stop talking', hint: 'Voice', run: () => { location.hash = 'playground'; toggleVoice(); } },
-  { label: 'Run retrieval evaluation', hint: 'Evaluation', run: async () => { location.hash = 'evaluation'; state.evalSuite = 'retrieval'; await runEvaluation(new Event('submit')); } },
+  { label: 'Run retrieval evaluation', hint: 'Evaluation', run: async () => { location.hash = 'evaluation'; selectSuite(document.querySelector('[data-suite="retrieval"]')); await runEvaluation(new Event('submit')); } },
   { label: 'Switch theme', hint: 'Appearance', run: () => cycleTheme() },
   { label: 'Clear conversation', hint: 'Playground', run: () => clearConversation() },
   { label: 'Open settings', hint: 'Admin', run: () => openSettings() },
@@ -1327,7 +1343,7 @@ const ACTIONS = {
   'close-nav': () => closeNav(),
   'refresh-view': () => showView(state.view),
   'open-settings': () => openSettings(),
-  'clear-token': () => { setToken(''); renderTokenState(); toast('Admin token removed.'); },
+  'clear-token': () => { clearSearch(); setToken(''); renderTokenState(); toast('Admin token removed.'); },
   'cycle-theme': () => cycleTheme(),
   'open-palette': () => openPalette(),
   'toggle-voice': () => toggleVoice(),
@@ -1347,7 +1363,7 @@ const ACTIONS = {
   'trace-filter': (t) => { state.traceFilter = t.dataset.filter; setSegment('[data-action="trace-filter"]', t); loadTraces(); },
   'open-trace': (t) => openTrace(t.dataset.id),
   'export-feedback': () => exportFeedback(),
-  'eval-suite': (t) => { state.evalSuite = t.dataset.suite; setSegment('[data-action="eval-suite"]', t); },
+  'eval-suite': selectSuite,
   'open-run': (t) => openRun(t.dataset.id),
   'generate-dataset': (t) => generateDataset(t),
 };
@@ -1394,10 +1410,11 @@ function wireEvents() {
   });
   $('url-form').addEventListener('submit', ingestURL);
   $('text-form').addEventListener('submit', ingestText);
-  $('kb-search-form').addEventListener('submit', searchKnowledge);
+  initSearch();
   $('book-form').addEventListener('submit', bookAppointment);
   $('book-date').addEventListener('change', loadSlots);
   $('call-form').addEventListener('submit', placeCall);
+  selectSuite(document.querySelector('#eval-form .seg.active'));
   $('eval-form').addEventListener('submit', runEvaluation);
 
   const dropZone = $('drop-zone');

@@ -1,5 +1,7 @@
 """Voice pipeline behaviour with fake providers: ordering, caching, memory, failure."""
 
+import asyncio
+
 import pytest
 from langchain_core.documents import Document
 
@@ -304,3 +306,114 @@ async def test_typed_follow_up_searches_with_the_previous_turn(agent, client):
 
     trace = tracing.get_trace(result["trace_id"])
     assert trace["followup"] == 1 and "office hours" in trace["retrieval_query"]
+
+
+async def test_audio_is_released_while_the_next_token_is_still_blocked(agent, client):
+    release = asyncio.Event()
+
+    async def paused(*args, **kwargs):
+        yield "This is the first sentence. "
+        await release.wait()
+        yield "This is the second sentence."
+
+    client.generate_stream = paused
+    client.transcript = "When do you open?"
+    stream = agent.run_stream(b"voice")
+    assert (await anext(stream))["type"] == "transcript"
+    assert (await anext(stream))["type"] == "text_chunk"
+    first = await asyncio.wait_for(anext(stream), timeout=2)
+    assert first == {"type": "audio_chunk", "audio": b"AUDIO<This is the first sentence.>"}
+    release.set()
+    remaining = [event async for event in stream]
+    assert [event["type"] for event in remaining] == ["text_chunk", "audio_chunk", "done"]
+
+
+async def test_closing_mid_turn_stops_both_model_and_synthesis(agent, client):
+    started = asyncio.Event()
+    stopped = set()
+
+    async def model(*args, **kwargs):
+        try:
+            yield "The first complete sentence. "
+            await asyncio.Event().wait()
+        finally:
+            stopped.add("model")
+
+    async def voice(*args, **kwargs):
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            stopped.add("voice")
+
+    client.generate_stream, client.synthesize = model, voice
+    client.transcript = "How much is it?"
+    stream = agent.run_stream(b"voice")
+    await anext(stream)
+    assert (await anext(stream))["type"] == "text_chunk"
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await stream.aclose()
+    assert stopped == {"model", "voice"}
+    assert len(agent._cache) == 0
+
+
+@pytest.mark.parametrize("typed_first", [True, False])
+async def test_partial_speech_never_becomes_the_cached_recording(agent, client, typed_first):
+    from voice_agent.sarvam_client import ProviderError
+
+    original = client.synthesize
+
+    async def interrupted(text, **kwargs):
+        if "Visit" in text:
+            raise ProviderError("outage")
+        return await original(text, **kwargs)
+
+    question = "When can I visit the office?"
+    if typed_first:
+        await agent.query_text(question)
+    client.synthesize = interrupted
+    first = await collect(agent, client, question)
+    assert first[-1]["audio_incomplete"] and len(of_type(first, "audio_chunk")) == 1
+    client.synthesize = original
+    second = await collect(agent, client, question)
+    assert second[-1]["cached"] and not second[-1]["audio_incomplete"]
+    assert len(of_type(second, "audio_chunk")) == 2 and len(client.llm_calls) == 1
+
+
+@pytest.mark.parametrize("voice", [True, False])
+async def test_history_dependent_reply_cannot_be_replayed_to_another_caller(agent, client, voice):
+    session = ConversationSession()
+    session.remember("My name is Asha.", "Hi, Asha.")
+    question = "What name did I give you?"
+    client.answer = "Your name is Asha."
+    if voice:
+        await collect(agent, client, question, session)
+    else:
+        await agent.query_text(question, session=session)
+    client.answer = "I do not have a name for you."
+    fresh = await agent.query_text(question, session=ConversationSession())
+    assert "cached" not in fresh and fresh["answer"] == client.answer
+
+
+async def test_cache_preserves_decimals_signs_and_non_latin_vowels(agent, client):
+    for first, second in [("Price 1.25?", "Price 125?"), ("C++ course", "C course"), ("कल", "काल")]:
+        await agent.query_text(first)
+        assert "cached" not in await agent.query_text(second)
+
+
+async def test_truncated_model_reply_is_neither_remembered_nor_reused(agent, client):
+    from voice_agent.sarvam_client import LLMUnavailableError
+
+    async def interrupted(*args, **kwargs):
+        yield "Our opening time is"
+        raise LLMUnavailableError("stream ended")
+
+    original = client.generate_stream
+    client.generate_stream = interrupted
+    session = ConversationSession()
+    events = await collect(agent, client, "When does the office open?", session)
+    assert events[-1]["degraded"] and not session.history
+    assert not of_type(events, "audio_chunk")  # never speak the cut-off fragment
+    client.generate_stream = original
+    retry = await collect(agent, client, "When does the office open?", session)
+    assert retry[-1]["answer"] == client.answer and "cached" not in retry[-1]

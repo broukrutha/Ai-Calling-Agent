@@ -1,5 +1,6 @@
 {
   "framework": "fastapi",
+  "git": { "deploymentEnabled": { "feature/voice-search-reliability": false } },
   "regions": ["sin1"],
   "functions": {"app.py": {"includeFiles": "{static/**,evaluation/**,sample_doc/**}", "maxDuration": 300}}
 }

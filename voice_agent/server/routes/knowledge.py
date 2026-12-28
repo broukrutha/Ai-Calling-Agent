@@ -4,10 +4,10 @@ import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 
 from voice_agent import config
-from voice_agent.contextual import add_context
+from voice_agent.contextual import add_context, join_spelled_letters
 from voice_agent.document_processor import ingest
 from voice_agent.server.deps import AgentUnavailableError, Services, get_services
 from voice_agent.server.schemas import IngestTextRequest, IngestURLRequest
@@ -74,22 +74,38 @@ async def kb_sources(services: Services = Depends(get_services)) -> dict:
 
 
 @router.get("/kb/search", tags=["Knowledge Base"], dependencies=[Depends(require_admin), Depends(rate_limit())])
-async def kb_search(
+def kb_search(
+    response: Response,
     q: str = Query(min_length=1, max_length=500),
     k: int | None = Query(default=None, ge=1, le=10),
+    repair: bool = True,
     services: Services = Depends(get_services),
 ) -> dict:
-    """Run the agent's retrieval for ``q`` and show the passages it would read."""
+    """Preview retrieval without an LLM. Set repair=false to compare the same index."""
+    q = q.strip()
+    if not q:
+        raise HTTPException(status_code=422, detail="Enter a search question.")
+    response.headers["Cache-Control"] = "private, no-store"
+    # This synchronous route keeps cold model startup and retrieval off the event loop.
     store = services.vector_store
     if not store.is_available():
         raise HTTPException(status_code=503, detail="The knowledge base is unavailable: the embedding model could not be loaded.")
     started = time.perf_counter()
-    passages, searched, _ = await asyncio.to_thread(services.retriever.search, q.strip(), None, k)
+    passages, searched, _ = services.retriever.search(q, k=k, repair=repair)
+    hybrid = config.RETRIEVAL_MODE == "hybrid" and config.LEXICAL_WEIGHT > 0
     return {
         "status": "ok",
         "query": searched,
+        "repair_applied": searched != join_spelled_letters(q),
         "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-        "citations": [passage.citation(number) for number, passage in enumerate(passages, start=1)],
+        "citations": [
+            {
+                **passage.citation(number),
+                "text": passage.text,
+                "keyword_coverage": round(passage.lexical_score, 3) if hybrid else None,
+            }
+            for number, passage in enumerate(passages, start=1)
+        ],
     }
 
 

@@ -198,6 +198,38 @@ def test_kb_search_shows_what_the_agent_would_read(client, services):
     # The search uses the agent's own retriever, not a second index.
     assert services.retriever is services.agent.rag.retriever
     assert client.get("/kb/search", params={"q": ""}).status_code == 422
+    assert client.get("/kb/search", params={"q": "   "}).status_code == 422
+
+
+def test_preview_compares_repair_without_changing_agent_settings(client, provider, locked, monkeypatch):
+    params = {"q": "officeeee"}
+    assert client.get("/kb/search", params={**params, "repair": False}).status_code == 401
+    response = client.get("/kb/search", params=params, headers=ADMIN)
+    assert "no-store" in response.headers["cache-control"]
+    body = response.json()
+    assert body["query"] == "office" and body["repair_applied"]
+    [citation] = body["citations"]
+    assert citation["text"] == "Our office is open nine to five on weekdays."
+    assert citation["keyword_coverage"] == 1
+
+    original = client.get("/kb/search", params={**params, "repair": False}, headers=ADMIN).json()
+    assert original["query"] == "officeeee" and not original["repair_applied"]
+    assert client.get("/kb/search", params=params, headers=ADMIN).json()["repair_applied"]
+    letters = client.get("/kb/search", params={"q": "o f f i c e"}, headers=ADMIN).json()
+    assert letters["query"] == "office" and not letters["repair_applied"]
+    monkeypatch.setattr(config, "QUERY_TYPO_REPAIR", False)
+    disabled = client.get("/kb/search", params={**params, "repair": True}, headers=ADMIN).json()
+    assert disabled["query"] == "officeeee" and not disabled["repair_applied"]
+    assert not provider.llm_calls and not provider.tts_calls
+
+
+def test_search_honors_requested_result_limit_on_broad_questions(client, services):
+    services.vector_store.add_documents([
+        Document(page_content="Office opening hours on weekdays.", metadata={"source": "hours.txt"})
+    ])
+    params = {"q": "Tell me about office weekdays"}
+    assert len(client.get("/kb/search", params=params).json()["citations"]) == 2
+    assert len(client.get("/kb/search", params={**params, "k": 1}).json()["citations"]) == 1
 
 
 def test_url_ingest_refuses_internal_addresses(client):
@@ -272,7 +304,8 @@ def test_evaluation_runs_in_the_background_and_is_stored(services, client):
     datasets = client.get("/evaluation/datasets").json()
     assert datasets["golden"]["cases"] >= 60 and datasets["generated"]["available"] is False
 
-    started = client.post("/evaluation/runs", json={"suite": "dialog"})
+    # Dialogs always use the isolated sample calendar, even after a live dataset was selected.
+    started = client.post("/evaluation/runs", json={"suite": "dialog", "kb": "live"})
     assert started.status_code == 202
     run_id = started.json()["id"]
     for _ in range(100):
@@ -281,6 +314,8 @@ def test_evaluation_runs_in_the_background_and_is_stored(services, client):
             break
         time.sleep(0.05)
     assert run["status"] == "completed", run.get("error")
+    assert run["dataset"] == "sample/dialogs"
+    assert datasets["dialogs"]["cases"] == len(run["results"][0]["rows"])
     [suite] = run["suites"]
     assert suite["suite"] == "dialog" and suite["gates_passed"] and suite["headline"]["success_rate"] == 1.0
     assert client.get("/evaluation/runs").json()["runs"][0]["id"] == run_id

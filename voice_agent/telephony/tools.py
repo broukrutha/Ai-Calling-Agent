@@ -13,12 +13,40 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time as timer
 from datetime import date
 
 from voice_agent import clock, config, observability
 from voice_agent.booking import calcom, nlu, store
 
 logger = logging.getLogger(__name__)
+
+
+class PhoneConfirmation:
+    """One proposal per call. Only the next caller turn can approve it."""
+
+    def __init__(self) -> None:
+        self._pending: tuple[str, ...] | None = None
+        self._approved: tuple[str, ...] | None = None
+        self._expires = 0.0
+
+    def hear(self, transcript: str) -> None:
+        pending, self._pending = self._pending, None
+        self._approved = None
+        if pending and nlu.classify_confirmation(
+            transcript, committing=True, cancelling=pending[0] == "cancel"
+        ):
+            self._approved = pending
+
+    def consume_or_propose(self, *details: str) -> bool:
+        """Consume synchronously before any provider call, including parallel tool calls."""
+        now = timer.monotonic()
+        approved, self._approved = self._approved, None
+        if approved == details and now < self._expires:
+            return True
+        self._pending = details
+        self._expires = now + config.BOOKING_SESSION_TTL_SEC
+        return False
 
 
 def _parse_date(value: str) -> date | None:
@@ -60,7 +88,10 @@ async def check_availability(day: str) -> str:
     return f"No openings on {nlu.speak_date(wanted)} or in the following two weeks."
 
 
-async def book_appointment(day: str, time: str, name: str, email: str, source: str = "phone") -> str:
+async def book_appointment(
+    day: str, time: str, name: str, email: str, source: str = "phone", *,
+    confirmation: PhoneConfirmation | None = None,
+) -> str:
     """Create the booking. Returns a confirmation, or the reason it failed."""
     wanted = _parse_date(day)
     slot = _parse_slot(time)
@@ -71,6 +102,15 @@ async def book_appointment(day: str, time: str, name: str, email: str, source: s
         return "NOT BOOKED. The email address is not valid. Ask the caller to spell it out."
     if not name.strip():
         return "NOT BOOKED. The caller's name is missing."
+
+    name = " ".join(name.split())
+    if len(name) > 100:
+        return "NOT BOOKED. Ask for a shorter name."
+    if confirmation and not confirmation.consume_or_propose("book", wanted.isoformat(), slot, name, attendee_email):
+        return (
+            f"CONFIRM FIRST. Read back {nlu.speak_time(slot)} on {nlu.speak_date(wanted)}, "
+            f"for {name}, email {attendee_email}. Ask whether to book and wait for the caller's yes."
+        )
 
     slots = await calcom.get_available_slots(wanted)
     if slot not in slots:
@@ -86,14 +126,14 @@ async def book_appointment(day: str, time: str, name: str, email: str, source: s
     reference = (
         f" Reference number: {nlu.speak_digits(result['ref_code'])}." if result.get("ref_code") else ""
     )
+    note = " Demo only. No real appointment or email. Tell the caller this." if result.get("mock") else ""
     return (
-        f"BOOKED for {nlu.speak_time(slot)} on {nlu.speak_date(wanted)} under {name.strip()}. "
-        f"A confirmation email goes to {attendee_email}.{reference} "
-        "Read the reference number to the caller digit by digit."
+        f"BOOKED for {nlu.speak_time(slot)} on {nlu.speak_date(wanted)} under {name}."
+        f"{note}{reference}"
     )
 
 
-async def cancel_appointment(reference: str) -> str:
+async def cancel_appointment(reference: str, *, confirmation: PhoneConfirmation | None = None) -> str:
     """Cancel by the six-digit reference number read out at booking time."""
     ref = nlu.extract_booking_ref(reference)
     if ref is None:
@@ -103,10 +143,13 @@ async def cancel_appointment(reference: str) -> str:
     if booking is None or booking["status"] != "confirmed":
         return "NOT CANCELLED. No upcoming appointment matches that reference number."
 
+    when = f"{nlu.speak_time(booking['time_ist'])} on {nlu.speak_date(date.fromisoformat(booking['date']))}"
+    if confirmation and not confirmation.consume_or_propose("cancel", booking["cal_booking_uid"]):
+        return f"CONFIRM FIRST. Ask whether to cancel the appointment at {when} and wait for the caller's yes."
+
     result = await calcom.cancel_booking(booking["cal_booking_uid"], reason="Cancelled by phone")
     if not result["success"]:
         return f"NOT CANCELLED. {result['message']}"
-    when = f"{nlu.speak_time(booking['time_ist'])} on {nlu.speak_date(date.fromisoformat(booking['date']))}"
     return f"CANCELLED the appointment at {when}."
 
 
@@ -136,11 +179,14 @@ Booking an appointment:
 - You need the day, the time, the caller's full name and their email address.
 - Call check_availability before offering times. Offer two or three options, not the whole list.
 - Ask the caller to spell their email, then read it back to them.
-- Read all the details back and get a clear "yes" before calling book_appointment.
+- Call book_appointment to prepare the booking. On CONFIRM FIRST, read back the details and ask for a clear yes.
+- Only after a yes, call book_appointment again with exactly the same details. Changes require new confirmation.
 - Only say the appointment is booked if book_appointment returns "BOOKED". Then read out the reference number digit by digit.
 
 Cancelling:
-- Ask for the six digit reference number, confirm that they want to cancel, then call cancel_appointment.
+- Ask for the six digit reference number and call cancel_appointment to look up the booking.
+- On CONFIRM FIRST, ask whether to cancel that appointment. Call again with the same reference only after a yes.
+- Only report cancellation if the tool returns CANCELLED. In demo mode, explain that changes are simulated.
 
 Ending the call:
 - When the caller is finished or says goodbye, say a brief goodbye and call end_call."""

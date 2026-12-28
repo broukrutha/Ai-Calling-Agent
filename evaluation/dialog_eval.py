@@ -53,27 +53,46 @@ async def _run_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
     ref_code = ""
     for booking in scenario.get("setup", []):
         day = nlu.parse_date(booking["day"], today)
-        made = await calcom.create_booking(booking["slot"], day, "Setup Person", "setup@example.com", source="eval")
+        made = await calcom.create_booking(booking["slot"], day, "Setup Person", "setup@example.com", source="setup")
         ref_code = ref_code or (made.get("ref_code") or "")
 
     session = BookingSession(source="eval")
     transcript = []
+    rows = []
     completed_turn = None
     for number, text in enumerate(scenario["turns"], start=1):
         text = text.replace("{ref}", " ".join(ref_code))
         result = await handle_booking_query(text, session)
-        transcript.append({"user": text, "agent": result.text})
+        # Read persisted rows, including any pre-existing appointment. A prompt
+        # mentioning a time is not evidence of a calendar write.
+        rows = store.get_bookings(limit=100)
+        transcript.append({
+            "user": text,
+            "agent": result.text,
+            "calendar": [
+                {"date": row["date"], "slot": row["time_ist"], "status": row["status"], "existing": row["source"] == "setup"}
+                for row in rows
+            ],
+        })
         if result.completed and completed_turn is None:
             completed_turn = number
 
     expect = scenario["expect"]
-    bookings = [row for row in store.get_bookings(limit=100) if row["source"] == "eval"]
+    bookings = [row for row in rows if row["source"] == "eval"]
     problems: list[str] = []
+    if "completed_turn" in expect and completed_turn != expect["completed_turn"]:
+        problems.append(f"completed on turn {completed_turn}, expected {expect['completed_turn']}")
+    if "completed_turn" in expect and any(
+        not row["existing"] for turn in transcript[:expect["completed_turn"] - 1] for row in turn["calendar"]
+    ):
+        problems.append("an appointment was saved before confirmation")
     if "booked" in expect:
         booked = [row for row in bookings if row["status"] == "confirmed"]
         if expect["booked"]:
             if not booked:
                 problems.append("no appointment was booked")
+            elif len(booked) > 1:
+                problems.append(f"expected one appointment, found {len(booked)}")
             else:
                 row = booked[0]
                 if "day" in expect and row["date"] != nlu.parse_date(expect["day"], today).isoformat():
@@ -87,7 +106,7 @@ async def _run_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
         elif booked:
             problems.append("an appointment was booked but should not have been")
     if "cancelled" in expect:
-        setup_rows = [row for row in store.get_bookings(limit=100) if row["attendee_email"] == "setup@example.com"]
+        setup_rows = [row for row in rows if row["source"] == "setup"]
         cancelled = any(row["status"] == "cancelled" for row in setup_rows)
         if cancelled != expect["cancelled"]:
             problems.append("the appointment was not cancelled" if expect["cancelled"] else "cancelled unexpectedly")
@@ -116,8 +135,10 @@ async def evaluate_dialogs(scenarios: list[dict[str, Any]]) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as workdir, calcom.mock_calendar():
         for position, scenario in enumerate(scenarios):
             with store.use_database(str(Path(workdir) / f"dialog-{position}.db")):
-                rows.append(await _run_scenario(scenario))
-                store.close()
+                try:
+                    rows.append(await _run_scenario(scenario))
+                finally:
+                    store.close()
 
     completed = [row["completed_turn"] for row in rows if row["completed_turn"]]
     return {
