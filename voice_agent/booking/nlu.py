@@ -352,6 +352,20 @@ def parse_period(text: str) -> str | None:
     return None
 
 
+def replacement_time(text: str) -> time | None:
+    """Recognise a single replacement after 'no', never a refusal like 'no, not 3 pm'."""
+    match = re.fullmatch(r"no(?:pe)?\b[\s,!.:-]+(.+)", text.strip().lower())
+    if not match:
+        return None
+    value = match.group(1)
+    value = re.sub(r"^(?:please\s+)?(?:make (?:it|that)|change (?:it|the time) to)\s+", "", value)
+    value = re.sub(r"\s+instead$", "", value.rstrip(" .!"))
+    value = re.sub(r"\b([ap])\.\s?m\.?", r"\1m", value)
+    if any(pattern.fullmatch(value) for pattern in (_TIME_AMPM_RE, _TIME_24H_RE, _WORD_AMPM_RE)):
+        return parse_time(value)
+    return None
+
+
 def parse_time(text: str, *, allow_bare_number: bool = False) -> time | None:
     """
     Extract a clock time. ``allow_bare_number`` accepts a reply that is just a

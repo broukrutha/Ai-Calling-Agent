@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from voice_agent.booking import store
 from voice_agent.booking.dialog import BookingSession, State, handle_booking_query
 
@@ -12,6 +14,23 @@ async def say(session, *utterances):
     for text in utterances:
         result = await handle_booking_query(text, session)
     return result
+
+
+@pytest.mark.parametrize("change", ["No, 3 PM instead", "No, change the time to 3 pm", "Nope, three pm", "no 15:00"])
+async def test_rejected_slot_with_replacement_requires_another_confirmation(change):
+    session = BookingSession()
+    reply = await say(session, "book next monday at 2 pm", "Kiran", "kiran@example.org", change)
+    assert session.state is State.CONFIRMING and "3 PM" in reply.text
+    assert not reply.completed and not store.get_bookings()
+    assert (await say(session, "yes")).completed
+    assert [(row["time_ist"], row["attendee_name"]) for row in store.get_bookings()] == [("15:00", "Kiran")]
+
+
+@pytest.mark.parametrize("refusal", ["no, not 3 pm", "no, don't book at 3 pm", "no, 3 pm or 4 pm", "no, 3 pm?"])
+async def test_refusing_a_slot_is_not_a_replacement(refusal):
+    session = BookingSession()
+    await say(session, "book next monday at 2 pm", "Kiran", "kiran@example.org", refusal)
+    assert session.state is State.IDLE and not store.get_bookings()
 
 
 async def test_full_booking_conversation():

@@ -412,14 +412,16 @@ async def _handle_confirming(session: BookingSession, text: str) -> DialogResult
     if answer:
         return await _do_booking(session)
 
-    # A revised date/time is a new proposal, even when prefixed with "yes".
-    if answer is None:
+    # "No, 3 PM instead" rejects the old slot. Recheck availability and ask again.
+    if answer is False:
+        parsed = nlu.ParsedRequest(None, nlu.replacement_time(text))
+    else:
         parsed = nlu.parse_booking_request(text)
-        if parsed.date or parsed.time:
-            assert session.req_date is not None
-            day = parsed.date or session.req_date
-            slot = parsed.time or _slot_to_time(session.req_slot)
-            return await _choose_date(session, day, nlu.ParsedRequest(day, slot))
+    if parsed.date or parsed.time:
+        assert session.req_date is not None
+        day = parsed.date or session.req_date
+        slot = parsed.time or _slot_to_time(session.req_slot)
+        return await _choose_date(session, day, nlu.ParsedRequest(day, slot))
 
     tokens = set(text.lower().replace(",", " ").rstrip(".?!").split())
     if answer is False or tokens & {"change", "correct", "different", "another", "instead"}:

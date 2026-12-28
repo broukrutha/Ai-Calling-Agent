@@ -237,7 +237,7 @@ async def create_booking(
     spoken_when = f"{nlu.speak_time(slot_time_ist)} on {nlu.speak_date(target_date)}"
 
     if is_mock_mode():
-        if slot_time_ist in store.get_booked_slots(target_date.isoformat()):
+        if slot_time_ist not in _mock_slots(target_date):
             return _failure(f"{spoken_when} is no longer available.", "slot_unavailable")
         booking_uid = f"mock-{uuid.uuid4().hex[:12]}"
         booking_id = 0

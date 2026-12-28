@@ -131,6 +131,18 @@ async def test_cancel_updates_calendar_then_local_record(live_calendar):
     assert store.get_booking_by_uid("uid12345")["status"] == "cancelled"
 
 
+@pytest.mark.parametrize(("day", "slot"), [
+    (date(2026, 4, 4), "10:00"),   # Saturday
+    (date(2026, 4, 6), "19:00"),   # closing time
+    (date(2026, 4, 6), "14:30"),   # mock calendar offers whole hours only
+])
+async def test_mock_mode_cannot_book_a_slot_it_does_not_offer(day, slot):
+    assert slot not in await calcom.get_available_slots(day)
+    result = await calcom.create_booking(slot, day, "Kiran", "kiran@example.org")
+    assert not result["success"] and result["error_code"] == "slot_unavailable"
+    assert not store.get_bookings()
+
+
 async def test_mock_mode_double_booking_is_refused():
     first = await calcom.create_booking("14:00", date(2026, 4, 6), "A", "a@example.com")
     second = await calcom.create_booking("14:00", date(2026, 4, 6), "B", "b@example.com")
