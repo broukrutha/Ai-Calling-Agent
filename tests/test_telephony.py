@@ -196,6 +196,8 @@ async def test_livekit_calendar_tools_require_a_new_caller_turn_with_matching_de
     assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CONFIRM FIRST")
     await hear("no, please keep it")
     assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CONFIRM FIRST")
+    await hear("Yes, please cancel it?")
+    assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CONFIRM FIRST")
     assert store.get_bookings()[0]["status"] == "confirmed"
     await hear("Yes, cancel it.")
     assert (await agent.cancel_appointment(None, row["ref_code"])).startswith("CANCELLED")

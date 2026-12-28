@@ -197,6 +197,16 @@ async def test_cancel_is_not_executed_without_a_yes():
     assert store.get_bookings()[0]["status"] == "confirmed"
 
 
+async def test_cancellation_question_needs_a_clear_answer():
+    booked = await _book()
+    session = BookingSession()
+    reply = await say(session, f"cancel my booking {booked.ref_code}", "Yes, cancel it?")
+    assert not reply.completed and session.state is State.CANCEL_CONFIRM
+    assert store.get_bookings()[0]["status"] == "confirmed"
+    assert (await say(session, "Yes, cancel it.")).completed
+    assert store.get_bookings()[0]["status"] == "cancelled"
+
+
 async def test_unknown_reference_numbers_lock_out_after_three_tries():
     await _book()
     session = BookingSession()

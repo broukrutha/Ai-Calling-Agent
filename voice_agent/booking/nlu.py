@@ -124,7 +124,8 @@ def classify_confirmation(text: str, *, committing: bool = False, cancelling: bo
     # "Yes, cancel it" applies only at a cancellation prompt. In a booking
     # confirmation, "cancel" must still stop the transaction.
     if cancelling and norm.strip() in {"yes cancel it", "yes please cancel it", "yes cancel my appointment"}:
-        return True
+        # _norm strips punctuation, so check the actual transcript before committing.
+        return None if "?" in text else True
     if tokens & _NO_TOKENS or _has_phrase(norm, _NO_PHRASES):
         return False
     if committing:
