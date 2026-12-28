@@ -20,19 +20,39 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 
 try:
     import snowballstemmer
-
-    _STEMMER = snowballstemmer.stemmer("english")
 except ImportError:  # pragma: no cover - fallback when the optional stemmer is missing
-    _STEMMER = None
+    snowballstemmer = None
+
+# Snowball mutates its current word as it stems. Concurrent searches may share
+# the cache of completed strings below, but must not share that working buffer.
+_stemmers = threading.local()
 
 _DIGIT_GROUP = re.compile(r"(?<=\d)[,](?=\d)")
 _TOKEN = re.compile(r"[a-z0-9ऀ-෿]+")
+
+# A business-age question and an operating date often have no words in common.
+# Give them one shared posting. Never treat an arbitrary date, opening time,
+# record retention period or an LLM-generated summary as an operating date.
+_TENURE = "business_tenure"  # underscore cannot occur in a normal token
+_TENURE_QUESTION = re.compile(
+    r"(?:how long have you been (?:around|in business|operating|in operation)|"
+    r"(?:when|what year) (?:were you|was (?:the|your) (?:company|business)) (?:established|founded)|"
+    r"when did you (?:first open|start operating|open for business))[?.!]*",
+    re.I,
+)
+_TENURE_FACT = re.compile(
+    r"\b(?:(?:founded|established|first opened) (?:in )?|"
+    r"(?:in business|operating|serving|served|treating|treated|helping|helped)"
+    r"(?: [\w'-]+){0,5} since )\d{4}\b",
+    re.I,
+)
 
 STOPWORDS = frozenset("""
 a an and are as at be been but by can could did do does for from had has have how i if in into is it
@@ -49,8 +69,10 @@ def _stem(token: str) -> str:
     """retrieval/retrieves → retriev, aligners → align, braces → brace."""
     if token.isdigit():
         return token
-    if _STEMMER is not None:
-        return _STEMMER.stemWord(token)
+    if snowballstemmer is not None:
+        if not hasattr(_stemmers, "english"):
+            _stemmers.english = snowballstemmer.stemmer("english")
+        return _stemmers.english.stemWord(token)
     if len(token) > 4 and token.endswith("ies"):
         return token[:-3] + "y"
     if len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is")):
@@ -86,9 +108,12 @@ class BM25Index:
     def __len__(self) -> int:
         return len(self._ids)
 
-    def build(self, ids: list[str], texts: list[str]) -> BM25Index:
+    def build(self, ids: list[str], texts: list[str], *, originals: list[str] | None = None) -> BM25Index:
         self._ids = list(ids)
         self._term_freqs = [Counter(tokenize(text)) for text in texts]
+        for freqs, source in zip(self._term_freqs, originals if originals is not None else texts, strict=True):
+            if _TENURE_FACT.search(" ".join(source.split())):
+                freqs[_TENURE] = 1
         self._lengths = [sum(freqs.values()) for freqs in self._term_freqs]
         self._avg_length = (sum(self._lengths) / len(self._lengths)) if self._lengths else 0.0
 
@@ -108,6 +133,8 @@ class BM25Index:
         if not self._ids:
             return []
         terms = set(tokenize(query))
+        if _TENURE in self._postings and _TENURE_QUESTION.fullmatch(" ".join(query.split())):
+            terms = {_TENURE}
         if not terms:
             return []
         # A query word the corpus never uses is maximally informative: it counts

@@ -15,6 +15,8 @@ from voice_agent.vector_store import VectorStore
     ("query", "expected"),
     [
         ("GOLDDDD", "GOLD"),
+        ("gooooldddd", "gold"),
+        ("cooofffeee", "coffee"),
         ("G-O-L-D-D-D", "GOLD"),
         ("g-o-l-d-d-d.org", "g-o-l-d-d-d.org"),
         ("Glod membership?", "Gold membership?"),
@@ -40,6 +42,12 @@ def test_ambiguous_or_known_spellings_stay_unchanged():
     for words in (["gold", "goldd"], ["gold", "golddd"]):
         assert repair_query("golddd", vocabulary(words)) == "golddd"
     assert repair_query("glod", vocabulary(["gold", "glod"])) == "glod"
+    assert repair_query("goooolddd", vocabulary(["gold", "goold"])) == "goooolddd"
+
+
+def test_contact_details_and_codes_do_not_teach_spellings():
+    words = vocabulary(["help@gold.example https://example.org/parking silver-200 MEMBERSHIP_01"])
+    assert not words
 
 
 @pytest.fixture(params=["hosted", "local"])

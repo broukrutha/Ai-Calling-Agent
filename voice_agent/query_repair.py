@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from itertools import product
 
 from voice_agent.lexical import STOPWORDS
 
 # Match whole words, never fragments of an email, URL, code or a number.
-_WORD = re.compile(r"\b[a-z]{4,48}\b")
 _PLAIN = re.compile(r"""(?<!\S)([("'“‘]*)([a-zA-Z]{4,48})(?=[.,!?;:)"'”’]*(?:\s|$))""")
 _RUN = re.compile(r"([a-z])\1+")
+_STRETCHED = re.compile(r"([a-z])\1{2,}")
 _SPELLED = re.compile(r"""(?<!\S)[a-zA-Z](?:-[a-zA-Z]){3,47}(?=[.,!?;:)"'”’]*(?:\s|$))""")
 
 
 def vocabulary(texts: Iterable[str]) -> frozenset[str]:
     """Use original passages only. Generated summaries must not teach spellings."""
-    return frozenset(word for text in texts for word in _WORD.findall(text.lower()) if word not in STOPWORDS)
+    return frozenset(
+        match[2] for text in texts for match in _PLAIN.finditer(text.lower()) if match[2] not in STOPWORDS
+    )
 
 
 def _variants(word: str) -> Iterator[str]:
@@ -24,6 +27,13 @@ def _variants(word: str) -> Iterator[str]:
     for run in _RUN.finditer(word):
         for size in range(1, min(3, len(run[0]))):
             yield word[: run.start()] + run[1] * size + word[run.end() :]
+    # Two or three stretched sounds ("goooolddd", "cooofffeee"). Try at most
+    # eight spellings, preserving genuine doubles like the f and e in coffee.
+    count = len(_STRETCHED.findall(word))
+    if 2 <= count <= 3:
+        for sizes in product((1, 2), repeat=count):
+            lengths = iter(sizes)
+            yield _STRETCHED.sub(lambda m, it=lengths: m[1] * next(it), word)
     for i in range(len(word) - 1):
         if word[i] != word[i + 1]:
             yield word[:i] + word[i + 1] + word[i] + word[i + 2 :]

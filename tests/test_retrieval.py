@@ -56,6 +56,15 @@ def test_passages_carry_citation_details(retriever):
     assert searched == "How much is a teeth cleaning?" and followup is False
 
 
+def test_multiline_citations_keep_the_first_fact_when_there_is_no_header(store, retriever):
+    store.add_documents([Document(
+        page_content="Gold includes parking.\nRegister at reception.",
+        metadata={"source": "plans.txt", "section": "Plans"},
+    )])
+    passage = retriever.search("Gold parking")[0][0]
+    assert passage.citation(1)["snippet"] == "Gold includes parking. Register at reception."
+
+
 def test_keyword_signal_finds_rare_codes(retriever, monkeypatch):
     monkeypatch.setattr(config, "RETRIEVAL_MODE", "hybrid")
     passages, _, _ = retriever.search("OPG price")

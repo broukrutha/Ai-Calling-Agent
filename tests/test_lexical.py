@@ -1,5 +1,9 @@
 """BM25 keyword search."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+from voice_agent import lexical
 from voice_agent.lexical import BM25Index, tokenize
 
 
@@ -37,6 +41,39 @@ def test_code_mixed_query_matches():
     assert _index().search("cleaning ka price kya hai")[0].id == "cleaning"
 
 
+def test_parallel_queries_do_not_share_a_mutable_stemmer(monkeypatch):
+    ready = Barrier(2, timeout=5)
+
+    class Stemmer:
+        def stemWord(self, word):
+            self.current = word
+            ready.wait()
+            return self.current
+
+    monkeypatch.setattr(lexical.snowballstemmer, "stemmer", lambda _: Stemmer())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(tokenize, ["parallelfirst", "parallelsecond"]))
+    assert results == [["parallelfirst"], ["parallelsecond"]]
+
+
 def test_empty_index_and_query():
     assert BM25Index().search("anything") == []
     assert _index().search("the and of") == []
+
+
+def test_business_age_uses_dated_source_evidence_only():
+    originals = [
+        "We have served the community\nsince 1998.",
+        "How long we keep records: seven years.",
+        "Discounts available since 2019.",
+        "Open for business from 9 AM.",
+    ]
+    texts = originals.copy()
+    texts[3] = "Founded in 1970. " + texts[3]  # generated context alone is insufficient
+    index = BM25Index().build(["history", "records", "offers", "hours"], texts, originals=originals)
+    for query in ("How long have you been in business?", "When were you founded?", "When did you first open?"):
+        assert [hit.id for hit in index.search(query)] == ["history"]
+    assert index.search("How long do you keep records?")[0].id == "records"
+    assert index.search("How long have you been around on Fridays?")[0].id != "history"
+    index.build(["new"], ["Our business was established in 2008."])
+    assert index.search("How long have you been operating?")[0].id == "new"

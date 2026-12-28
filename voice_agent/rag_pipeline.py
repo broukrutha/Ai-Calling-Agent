@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from voice_agent import config
+from voice_agent.chunking import HEADER_SEPARATOR
 from voice_agent.contextual import index_text, join_spelled_letters
 from voice_agent.lexical import BM25Index
 from voice_agent.query_repair import repair_query, vocabulary
@@ -86,9 +87,12 @@ class Passage:
     score: float = 0.0             # final ranking score (fused, or reranker)
     dense_score: float = 0.0       # cosine similarity, 0–1
     lexical_score: float = 0.0     # keyword coverage of the question, 0–1
+    title: str = ""
 
     def citation(self, number: int) -> dict[str, Any]:
-        body = self.text.split("\n", 1)[-1] if "\n" in self.text else self.text
+        # Only remove a location header actually inserted by the chunker.
+        header = HEADER_SEPARATOR.join(part for part in (self.title, self.section) if part)
+        body = self.text.removeprefix(header + "\n") if header else self.text
         snippet = " ".join(body.split())
         return {
             "n": number,
@@ -202,7 +206,9 @@ class HybridRetriever:
             if self._keywords is None or signature != self._signature:
                 chunks = self.vs.all_chunks()
                 index = BM25Index().build(
-                    [chunk.id for chunk in chunks], [index_text(chunk.text, chunk.metadata) for chunk in chunks]
+                    [chunk.id for chunk in chunks],
+                    [index_text(chunk.text, chunk.metadata) for chunk in chunks],
+                    originals=[chunk.text for chunk in chunks],
                 )
                 # Keep one immutable reference for each search, even during a re-upload.
                 self._keywords = _Keywords(index, {c.id: c for c in chunks}, vocabulary(c.text for c in chunks))
@@ -219,9 +225,10 @@ class HybridRetriever:
         keywords = self._keyword_index() if config.RETRIEVAL_MODE == "hybrid" and config.LEXICAL_WEIGHT > 0 else None
         if keywords and config.QUERY_TYPO_REPAIR and repair:
             question = repair_query(question, keywords.words)
-        k = k or config.TOP_K_RETRIEVAL
-        if is_broad(question):
-            k = max(k * 2, 5)
+        if k is None:
+            k = config.TOP_K_RETRIEVAL
+            if is_broad(question):
+                k = max(k * 2, 5)
         followup = is_followup(question, history)
         queries = [question] + ([contextual_query(question, history)] if followup else [])
         depth = max(config.RETRIEVAL_CANDIDATES, k)
@@ -278,6 +285,7 @@ class HybridRetriever:
             id=chunk.id,
             text=chunk.text,
             source=str(metadata.get("source", "unknown")),
+            title=str(metadata.get("title", "")),
             section=str(metadata.get("section", "")),
             page=int(page) if isinstance(page, (int, float)) else None,
             score=round(score, 5),
