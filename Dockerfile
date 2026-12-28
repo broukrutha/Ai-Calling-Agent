@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # CPU-only PyTorch keeps the image about 2 GB smaller than the default CUDA build.
-COPY requirements.txt .
+COPY requirements.txt requirements-web.txt ./
 RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
 COPY app.py telephony_vobiz.py make_vobiz_call.py setup_vobiz_trunk.py ./
@@ -27,6 +27,7 @@ ENV APP_ENV=production \
     HOST=0.0.0.0 \
     PORT=8001 \
     CHROMA_PERSIST_DIR=/data/chroma_db \
+    EVAL_DATA_DIR=/data/eval \
     BOOKINGS_DB_PATH=/data/bookings.db
 
 VOLUME ["/data"]

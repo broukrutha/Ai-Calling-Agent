@@ -14,3 +14,4 @@ __pycache__
 .pytest_cache
 .ruff_cache
 *.md
+!sample_doc/clinic_faq.md
